@@ -32,6 +32,10 @@ const RISKY_STEMS: &[&str] = &[
     "соглас",
     "подтверд",
     "продолж",
+    "голосов",
+    "звон",
+    "позвон",
+    "видеозвон",
     "delet",
     "remov",
     "eras",
@@ -56,8 +60,10 @@ const RISKY_STEMS: &[&str] = &[
 ];
 
 /// Short words that would match too much as beginnings.
-const RISKY_WORDS: &[&str] =
-    &["да", "ок", "ok", "yes", "send", "pay", "buy", "order", "post", "clear", "empty", "apply", "allow", "agree"];
+const RISKY_WORDS: &[&str] = &[
+    "да", "ок", "ok", "yes", "send", "pay", "buy", "order", "post", "clear", "empty", "apply", "allow", "agree",
+    "call", "record",
+];
 
 const RISKY_PHRASES: &[&str] = &["не сохран", "don't save"];
 
@@ -89,6 +95,16 @@ pub fn is_risky_name(name: &str) -> bool {
         || name
             .split(|c: char| !c.is_alphanumeric())
             .any(|word| RISKY_WORDS.contains(&word) || RISKY_STEMS.iter().any(|stem| word.starts_with(stem)))
+}
+
+/// A long row, such as a chat with its last message, is judged by its first
+/// words: the rest is content, not what pressing the row does.
+pub fn is_risky_row(name: &str) -> bool {
+    let name = clean(name, usize::MAX);
+    if name.chars().count() <= 40 {
+        return is_risky_name(&name);
+    }
+    is_risky_name(&name.split(' ').take(2).collect::<Vec<_>>().join(" "))
 }
 
 pub fn is_settings_app(process: &str) -> bool {
@@ -140,6 +156,8 @@ mod tests {
             "У\u{200b}далить",
             "",
             "Применить",
+            "Запись голосового сообщения",
+            "Позвонить",
         ] {
             assert!(is_risky_name(name), "{name}");
         }
@@ -151,6 +169,13 @@ mod tests {
         {
             assert!(!is_risky_name(name), "{name}");
         }
+    }
+
+    #[test]
+    fn judges_long_rows_by_their_beginning() {
+        assert!(!is_risky_row("Избранное, вчера в 18:05, да, надо купить молоко и отправить письмо"));
+        assert!(is_risky_row("Удалить чат у всех участников без возможности восстановления"));
+        assert!(is_risky_row("Очистить историю"));
     }
 
     #[test]

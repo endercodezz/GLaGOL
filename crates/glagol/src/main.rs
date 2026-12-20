@@ -1,5 +1,6 @@
 //! GLaGOL: sign in with ChatGPT and act on text requests in Windows programs.
 
+mod apps;
 mod auth;
 mod brain;
 mod desktop;
