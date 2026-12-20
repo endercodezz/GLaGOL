@@ -1,0 +1,17 @@
+name: Задача или идея
+description: Новая возможность или изменение
+labels: [enhancement]
+body:
+  - type: textarea
+    id: goal
+    attributes:
+      label: Что нужно и зачем
+    validations:
+      required: true
+  - type: textarea
+    id: done
+    attributes:
+      label: Готово, когда
+      description: Как проверить, что задача выполнена
+    validations:
+      required: true
