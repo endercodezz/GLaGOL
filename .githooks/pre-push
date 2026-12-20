@@ -1,0 +1,8 @@
+#!/bin/sh
+# Blocks direct pushes to main: changes go through a pull request.
+while read -r _local_ref _local_sha remote_ref _remote_sha; do
+  if [ "$remote_ref" = "refs/heads/main" ]; then
+    echo "Прямой push в main запрещён. Отправь свою ветку и открой PR: gh pr create" >&2
+    exit 1
+  fi
+done

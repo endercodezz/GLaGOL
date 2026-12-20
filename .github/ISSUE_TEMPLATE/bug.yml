@@ -1,0 +1,23 @@
+name: Ошибка
+description: Что-то работает не так
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: Issue видны всем. Не прикладывай токены, пароли и снимки экрана с личными данными.
+  - type: textarea
+    id: steps
+    attributes:
+      label: Что сделать, чтобы повторить
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: Что произошло и что ожидалось
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Версия GLaGOL и Windows
