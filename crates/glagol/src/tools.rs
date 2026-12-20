@@ -1,13 +1,14 @@
 //! What the assistant can do, as the model sees it.
 
-use std::collections::HashSet;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 
+use crate::apps;
 use crate::desktop::{Confirm, Desktop, Window, windows};
+use crate::safety::is_risky_name;
 
 pub trait Tools {
     /// Definitions in the Responses API format.
@@ -21,35 +22,54 @@ pub struct WindowsTools {
     confirm: Box<dyn FnMut(&str) -> bool>,
 }
 
-const APPS: [(&str, &str); 4] = [
+/// English names of programs that every Windows has, whatever its language.
+const SYSTEM_APPS: [(&str, &str); 4] = [
     ("notepad", r"System32\notepad.exe"),
     ("calculator", r"System32\calc.exe"),
     ("paint", r"System32\mspaint.exe"),
     ("explorer", "explorer.exe"),
 ];
 
-/// Only listed programs, by full path: the model cannot start anything else.
-fn app_path(app: &str) -> Result<PathBuf> {
-    let Some((_, relative)) = APPS.iter().find(|(name, _)| *name == app) else {
-        bail!("unknown app");
+fn system_app(app: &str) -> Option<PathBuf> {
+    let (_, relative) = SYSTEM_APPS.iter().find(|(name, _)| app.eq_ignore_ascii_case(name))?;
+    Some(PathBuf::from(std::env::var_os("SystemRoot")?).join(relative))
+}
+
+/// Only programs from the Start menu, so the model cannot run a command of its own.
+fn start(app: &str, confirm: Confirm) -> Result<String> {
+    if let Some(path) = system_app(app) {
+        std::process::Command::new(path).spawn().context("программа не запустилась")?;
+        return Ok(app.into());
+    }
+    let installed = apps::installed()?;
+    let Some(found) = apps::pick(&installed, app) else {
+        let names: Vec<_> = installed.iter().map(|app| app.name.as_str()).filter(|name| !is_risky_name(name)).collect();
+        bail!("программы «{app}» нет в меню «Пуск». Есть: {}", names.join("; "));
     };
-    let root = std::env::var_os("SystemRoot").context("SystemRoot is not set")?;
-    Ok(PathBuf::from(root).join(relative))
+    if is_risky_name(&found.name) && !confirm(&format!("Запустить «{}»?", found.name)) {
+        bail!("пользователь не разрешил это действие, не повторяй его и не ищи обход");
+    }
+    apps::start(found)?;
+    Ok(found.name.clone())
 }
 
 /// Starts a program and waits for its window, so the model can read it at once.
-fn open_app(app: &str) -> Result<String> {
-    let path = app_path(app)?;
-    let before: HashSet<_> = windows().iter().map(|w| w.id).collect();
-    std::process::Command::new(path).spawn().context("could not start the app")?;
+fn open_app(app: &str, confirm: Confirm) -> Result<String> {
+    let active = |list: &[Window]| list.iter().find(|w| w.active).map(|w| w.id);
+    let before = windows();
+    let name = start(app, confirm)?;
     let start = Instant::now();
-    while start.elapsed() < Duration::from_secs(4) {
+    while start.elapsed() < Duration::from_secs(8) {
         std::thread::sleep(Duration::from_millis(100));
-        if let Some(window) = windows().iter().find(|w| !before.contains(&w.id)) {
-            return Ok(format!("{app} запущен, новое окно {}: «{}»", window.id, window.title));
+        let now = windows();
+        let is_new = |w: &&Window| before.iter().all(|old| old.id != w.id);
+        // A program that was already open only comes to the front.
+        let came_forward = |w: &&Window| w.active && active(&before) != Some(w.id);
+        if let Some(window) = now.iter().find(is_new).or_else(|| now.iter().find(came_forward)) {
+            return Ok(format!("{name}: открыто окно {} «{}» ({})", window.id, window.title, window.process));
         }
     }
-    Ok(format!("{app} запущен, новое окно не появилось: возможно, открылось в старом"))
+    Ok(format!("{name}: запуск прошёл, но новое окно не появилось. Открытые окна:\n{}", list(&windows())))
 }
 
 pub fn list(windows: &[Window]) -> String {
@@ -111,8 +131,12 @@ impl Tools for WindowsTools {
             "tools": [
                 function(
                     "open_app",
-                    "Open a Windows program for the user. Returns its new window id.",
-                    json!({ "app": { "type": "string", "enum": APPS.map(|(name, _)| name) } })
+                    "Open any installed program for the user and get its window id. \
+                     If the program is already in list_windows, read that window instead.",
+                    json!({ "app": {
+                        "type": "string",
+                        "description": "Name as in the Start menu, for example Telegram. Also: notepad, calculator, paint, explorer."
+                    } })
                 ),
                 function("list_windows", "List open windows from front to back, with ids.", json!({})),
                 function(
@@ -120,6 +144,12 @@ impl Tools for WindowsTools {
                     "Read a window as text. Elements you can act on have numbers. Read again to see what changed; \
                      old numbers of that window stop working.",
                     json!({ "window": { "type": "integer", "description": "Window id." } })
+                ),
+                function(
+                    "find_in_window",
+                    "Find elements by a part of their text in the whole window, also outside the visible part. \
+                     Good for long lists, such as chats.",
+                    json!({ "window": { "type": "integer" }, "text": { "type": "string" } })
                 ),
                 function(
                     "press",
@@ -138,9 +168,13 @@ impl Tools for WindowsTools {
 
     fn call(&mut self, name: &str, arguments: &Value) -> Result<String> {
         match name {
-            "open_app" => open_app(arguments["app"].as_str().context("app is missing")?),
+            "open_app" => open_app(arguments["app"].as_str().context("app is missing")?, &mut *self.confirm),
             "list_windows" => Ok(list(&windows())),
             "read_window" => self.read(number(arguments, "window")?),
+            "find_in_window" => {
+                let text = arguments["text"].as_str().context("text is missing")?;
+                self.desktop()?.0.find(number(arguments, "window")?, text)
+            }
             "press" => {
                 let element = number(arguments, "element")?;
                 let (desktop, confirm) = self.desktop()?;
@@ -162,9 +196,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn refuses_programs_outside_the_list() {
-        for app in ["cmd", "notepad.exe", r"..\System32\cmd.exe", ""] {
-            assert!(app_path(app).is_err(), "{app}");
+    fn refuses_programs_outside_the_start_menu() {
+        for app in [r"C:\Windows\System32\cmd.exe", r"..\System32\cmd.exe", "https://example.com", ""] {
+            assert!(start(app, &mut |_| true).is_err(), "{app}");
         }
         let mut tools = WindowsTools::new(|_| false);
         assert!(tools.call("open_app", &json!({})).is_err());
@@ -174,7 +208,7 @@ mod tests {
 
     #[test]
     fn notepad_resolves_to_the_system_folder() {
-        assert!(app_path("notepad").unwrap().is_file());
+        assert!(system_app("Notepad").unwrap().is_file());
     }
 
     /// Opens a real calculator: `cargo test -- --ignored`.
@@ -182,8 +216,10 @@ mod tests {
     #[ignore = "opens the calculator"]
     fn calculates_in_the_calculator() {
         let mut tools = WindowsTools::new(|question| panic!("unexpected question: {question}"));
-        let opened = tools.call("open_app", &json!({ "app": "calculator" })).unwrap();
-        let window: isize = opened.split("окно ").nth(1).unwrap().split(':').next().unwrap().parse().unwrap();
+        let installed = apps::installed().unwrap();
+        let app = ["Калькулятор", "Calculator"].into_iter().find(|name| installed.iter().any(|a| a.name == *name));
+        let opened = tools.call("open_app", &json!({ "app": app })).unwrap();
+        let window: isize = opened.split("окно ").nth(1).unwrap().split(' ').next().unwrap().parse().unwrap();
         let text = tools.read(window).unwrap();
         for names in [
             ["«Один»", "«One»"],

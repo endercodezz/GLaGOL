@@ -3,7 +3,7 @@
 use std::process::{Child, Command};
 
 use windows::Win32::Foundation::{POINT, RECT};
-use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetWindowRect};
+use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetWindowRect, SW_SHOWMINNOACTIVE};
 
 use super::*;
 
@@ -93,6 +93,21 @@ fn reads_and_acts_without_the_mouse() {
     desktop.press(id(&text, "Delete all"), &mut |_| true).unwrap();
     let text = desktop.read(window).unwrap();
     assert!(text.contains("status: deleted") && text.contains("«Full field» = «new»"), "{text}");
+
+    let _ = unsafe { ShowWindow(HWND(window as _), SW_SHOWMINNOACTIVE) };
+    let found = quietly(window, || desktop.find(window, "PRESS")).unwrap();
+    assert!(found.contains("«Press me»") && !found.contains("Delete"), "{found}");
+    assert!(!unsafe { IsIconic(HWND(window as _)) }.as_bool(), "the window must be shown again");
+
+    // The question about sending must show what is being sent.
+    let mut asked = String::new();
+    let refuse = &mut |question: &str| {
+        asked = question.to_owned();
+        false
+    };
+    desktop.set_text(id(&text, "Empty field"), "секретный план", &mut |_| true).unwrap();
+    assert!(desktop.press(id(&text, "Delete all"), refuse).is_err());
+    assert!(asked.contains("секретный план"), "{asked}");
 
     // A modal dialog keeps the button busy; the assistant must not hang.
     let start = Instant::now();
