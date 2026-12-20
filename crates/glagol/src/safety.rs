@@ -70,6 +70,9 @@ const RISKY_PHRASES: &[&str] = &["не сохран", "don't save"];
 /// Everything in these programs changes how the computer works.
 const SETTINGS_APPS: &[&str] = &["systemsettings", "control", "regedit", "mmc", "taskmgr", "msiexec"];
 
+/// Enter here runs a command, so the assistant does not press keys in them.
+const TERMINALS: &[&str] = &["windowsterminal", "openconsole", "wezterm-gui", "alacritty", "mintty"];
+
 /// Password managers: the assistant does not see them at all.
 const HIDDEN_APPS: &[&str] = &[
     "keepass",
@@ -109,6 +112,10 @@ pub fn is_risky_row(name: &str) -> bool {
 
 pub fn is_settings_app(process: &str) -> bool {
     SETTINGS_APPS.contains(&process.to_lowercase().as_str())
+}
+
+pub fn is_terminal(process: &str, window_class: &str) -> bool {
+    window_class == "ConsoleWindowClass" || TERMINALS.contains(&process.to_lowercase().as_str())
 }
 
 pub fn is_hidden_app(process: &str) -> bool {
@@ -185,6 +192,8 @@ mod tests {
         assert!(is_hidden_app("KeePassXC"));
         assert!(!is_hidden_app("notepad"));
         assert!(is_settings_app("SystemSettings"));
+        assert!(is_terminal("cmd", "ConsoleWindowClass"));
+        assert!(is_terminal("WindowsTerminal", ""));
     }
 
     #[test]

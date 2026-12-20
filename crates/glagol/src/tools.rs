@@ -161,6 +161,15 @@ impl Tools for WindowsTools {
                     "set_text",
                     "Put text into a field by its number. It replaces the whole text of the field.",
                     json!({ "element": { "type": "integer" }, "text": { "type": "string" } })
+                ),
+                function(
+                    "press_key",
+                    "Press a key in an element, usually Enter in a text field. Use it to send or search \
+                     when the window has no button for that. Prefer press for buttons.",
+                    json!({
+                        "element": { "type": "integer" },
+                        "key": { "type": "string", "enum": Desktop::key_names() }
+                    })
                 )
             ]
         }])
@@ -179,6 +188,12 @@ impl Tools for WindowsTools {
                 let element = number(arguments, "element")?;
                 let (desktop, confirm) = self.desktop()?;
                 desktop.press(element, confirm)
+            }
+            "press_key" => {
+                let element = number(arguments, "element")?;
+                let key = arguments["key"].as_str().context("key is missing")?;
+                let (desktop, confirm) = self.desktop()?;
+                desktop.press_key(element, key, confirm)
             }
             "set_text" => {
                 let element = number(arguments, "element")?;

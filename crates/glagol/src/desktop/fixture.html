@@ -1,0 +1,21 @@
+<!doctype html>
+<!-- Test page for desktop/tests.rs. The editor trusts only real input events, like chat programs do. -->
+<meta charset="utf-8">
+<title>GLaGOL keys</title>
+<input id="plain" aria-label="Plain">
+<div id="editor" contenteditable role="textbox" aria-label="Editor" style="border: 1px solid; min-height: 2em"></div>
+<input type="password" aria-label="Code" value="hunter2">
+<script>
+  // The title is updated even when other windows cover the page.
+  const log = text => { document.title += ` ${text}` }
+  const typed = {}
+  for (const id of ['plain', 'editor']) {
+    const field = document.getElementById(id)
+    field.addEventListener('input', () => { typed[id] = field.value ?? field.textContent })
+    field.addEventListener('keydown', event => {
+      if (event.key !== 'Enter') return log(`${id}:${event.key}`)
+      event.preventDefault()
+      log(`${id}-sent(${typed[id] ?? ''})`)
+    })
+  }
+</script>

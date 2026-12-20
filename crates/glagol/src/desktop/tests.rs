@@ -3,7 +3,9 @@
 use std::process::{Child, Command};
 
 use windows::Win32::Foundation::{POINT, RECT};
-use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetWindowRect, SW_SHOWMINNOACTIVE};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetCursorPos, GetWindowRect, SW_MINIMIZE, SW_SHOWMINNOACTIVE, SetForegroundWindow,
+};
 
 use super::*;
 
@@ -51,6 +53,100 @@ fn quietly<T>(window: isize, action: impl FnOnce() -> T) -> T {
     result
 }
 
+fn until(what: &str, done: impl Fn() -> bool) {
+    let start = Instant::now();
+    while !done() {
+        assert!(start.elapsed() < Duration::from_secs(5), "waited too long: {what}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn wait_text(desktop: &mut Desktop, window: isize, wanted: &str) -> String {
+    let start = Instant::now();
+    loop {
+        let text = desktop.read(window).unwrap();
+        if text.contains(wanted) {
+            return text;
+        }
+        assert!(start.elapsed() < Duration::from_secs(5), "no {wanted} in\n{text}");
+        std::thread::sleep(Duration::from_millis(30));
+    }
+}
+
+/// Edge has the same engine as Discord and comes with Windows.
+#[test]
+#[ignore = "opens a window"]
+fn types_and_sends_in_a_background_chromium_window() {
+    let page = concat!(env!("CARGO_MANIFEST_DIR"), "/src/desktop/fixture.html").replace('\\', "/");
+    let profile = std::env::temp_dir().join(format!("glagol-test-{}", std::process::id()));
+    let edge = std::path::Path::new(&std::env::var_os("ProgramFiles(x86)").unwrap())
+        .join(r"Microsoft\Edge\Application\msedge.exe");
+    let user = unsafe { GetForegroundWindow() };
+    let browser = Fixture(
+        Command::new(edge)
+            .arg(format!("--user-data-dir={}", profile.display()))
+            .args([
+                "--no-first-run",
+                "--window-size=400,300",
+                "--window-position=0,0",
+                &format!("--app=file:///{page}"),
+            ])
+            .spawn()
+            .unwrap(),
+    );
+    let window = wait_for("GLaGOL keys");
+    let hwnd = HWND(window as _);
+    let mut desktop = Desktop::new().unwrap();
+    let text = wait_text(&mut desktop, window, "«Editor»");
+    // Edge opens in front. Give the place back to the user.
+    let give_back = || {
+        let _ = unsafe { SetForegroundWindow(user) };
+        until("the test window goes to the back", || {
+            ![hwnd, HWND::default()].contains(&unsafe { GetForegroundWindow() })
+        });
+    };
+    give_back();
+    let mut never = |question: &str| -> bool { panic!("unexpected question: {question}") };
+    assert!(!text.contains("hunter2"), "{text}");
+    let mut sent = String::from("GLaGOL keys");
+    for field in ["Editor", "Plain"] {
+        let element = id(&text, &format!("поле «{field}»"));
+        let name = field.to_lowercase();
+        quietly(window, || desktop.set_text(element, "Привет, мир 🙂", &mut never)).unwrap();
+
+        let mut asked = String::new();
+        let mut refuse = |question: &str| {
+            asked = question.to_owned();
+            false
+        };
+        assert!(desktop.press_key(element, "enter", &mut refuse).is_err());
+        assert!(asked.contains("Привет, мир 🙂"), "{asked}");
+
+        quietly(window, || desktop.press_key(element, "enter", &mut |_| true)).unwrap();
+        quietly(window, || desktop.press_key(element, "left", &mut never)).unwrap();
+        sent += &format!(" {name}-sent(Привет, мир 🙂) {name}:ArrowLeft");
+        until(&sent, || title(hwnd) == sent);
+
+        // Replacing and clearing must work like for a person.
+        quietly(window, || desktop.set_text(element, "второй", &mut |_| true)).unwrap();
+        quietly(window, || desktop.press_key(element, "enter", &mut |_| true)).unwrap();
+        sent += &format!(" {name}-sent(второй)");
+        until(&sent, || title(hwnd) == sent);
+        assert_eq!(quietly(window, || desktop.set_text(element, "", &mut |_| true)).unwrap(), "текст введён");
+        sent += &format!(" {name}:Delete");
+    }
+    assert!(desktop.press_key(id(&text, "Code"), "enter", &mut never).is_err());
+
+    // A person minimizes the window, then the assistant needs it again.
+    let _ = unsafe { SetForegroundWindow(hwnd) };
+    let _ = unsafe { ShowWindow(hwnd, SW_MINIMIZE) };
+    give_back();
+    quietly(window, || desktop.read(window)).unwrap();
+    assert!(!unsafe { IsIconic(hwnd) }.as_bool());
+    drop(browser);
+    let _ = std::fs::remove_dir_all(profile);
+}
+
 #[test]
 #[ignore = "opens a window"]
 fn reads_and_acts_without_the_mouse() {
@@ -93,6 +189,13 @@ fn reads_and_acts_without_the_mouse() {
     desktop.press(id(&text, "Delete all"), &mut |_| true).unwrap();
     let text = desktop.read(window).unwrap();
     assert!(text.contains("status: deleted") && text.contains("«Full field» = «new»"), "{text}");
+
+    quietly(window, || desktop.press_key(id(&text, "Full field"), "down", &mut never)).unwrap();
+    let text = wait_text(&mut desktop, window, "status: key Down");
+    quietly(window, || desktop.press_key(id(&text, "Full field"), "enter", &mut |_| true)).unwrap();
+    wait_text(&mut desktop, window, "status: key Return");
+    let text = desktop.read(window).unwrap();
+    assert!(desktop.press_key(id(&text, "Login code"), "enter", &mut never).is_err());
 
     let _ = unsafe { ShowWindow(HWND(window as _), SW_SHOWMINNOACTIVE) };
     let found = quietly(window, || desktop.find(window, "PRESS")).unwrap();
