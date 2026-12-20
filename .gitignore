@@ -1,0 +1,49 @@
+# Rust (Cargo.lock хранится в репозитории)
+target/
+*.pdb
+*.rs.bk
+
+# TypeScript
+node_modules/
+dist/
+*.tsbuildinfo
+npm-debug.log*
+
+# Секреты
+.env
+.env.*
+!.env.example
+chatgpt-auth.json
+chatgpt-host.json
+auth.json
+*.pem
+*.key
+
+# Модели речи и голоса
+/models/
+*.onnx
+*.gguf
+*.safetensors
+*.pt
+
+# Данные пользователя: память, журналы, записи, снимки экрана
+/data/
+/logs/
+/recordings/
+/screenshots/
+*.log
+*.sqlite
+*.sqlite3
+*.sqlite-shm
+*.sqlite-wal
+
+# Редакторы, агенты, система
+.idea/
+.vs/
+.vscode/
+.claude/settings.local.json
+.claude/worktrees/
+.tmp/
+Thumbs.db
+Desktop.ini
+.DS_Store
