@@ -1,0 +1,2 @@
+# Git runs hooks through sh, which needs LF line endings.
+.githooks/* text eol=lf
