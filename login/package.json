@@ -1,12 +1,13 @@
 {
   "name": "glagol-login",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "private": true,
   "type": "module",
+  "packageManager": "bun@1.4.4",
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "bun test",
-    "build": "bun build --compile --target=bun-windows-x64 --outfile ../dist/glagol-login.exe src/main.ts"
+    "build": "bun build --compile --target=bun-windows-x64 --outfile ../dist/app/glagol-login.exe src/main.ts"
   },
   "dependencies": {
     "jose": "^6.1.0",
