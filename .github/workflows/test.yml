@@ -24,14 +24,33 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
+      # The speech test downloads 700 MB of models, so it runs by hand too.
       # Real windows on the runner's desktop. Three rounds catch tests that pass only by luck.
       # The calculator from the Microsoft Store is missing here, so that test runs by hand.
       - name: Тесты с настоящими окнами
         shell: bash
         run: |
           for round in 1 2 3; do
-            cargo test --locked -- --ignored --test-threads=1 --skip calculates_in_the_calculator
+            cargo test --locked --lib -- --ignored --test-threads=1 --skip calculates_in_the_calculator
           done
+
+  # The assistant has no hands on these systems yet, but the code must keep building.
+  portable:
+    name: Сборка на ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libxkbcommon-dev libxdo-dev
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked --lib
 
   login:
     name: Программа входа
@@ -45,6 +64,8 @@ jobs:
         with:
           persist-credentials: false
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: login/package.json
       - run: bun install --frozen-lockfile
       - run: bun run typecheck
       - run: bun test
