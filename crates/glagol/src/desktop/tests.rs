@@ -87,6 +87,8 @@ fn types_and_sends_in_a_background_chromium_window() {
             .arg(format!("--user-data-dir={}", profile.display()))
             .args([
                 "--no-first-run",
+                // A window covered by others completely takes no keys, and here anything can cover it.
+                "--disable-features=CalculateNativeWinOcclusion",
                 "--window-size=400,300",
                 "--window-position=0,0",
                 &format!("--app=file:///{page}"),
@@ -137,12 +139,12 @@ fn types_and_sends_in_a_background_chromium_window() {
     }
     assert!(desktop.press_key(id(&text, "Code"), "enter", &mut never).is_err());
 
-    // A person minimizes the window, then the assistant needs it again.
+    // It would come to the front from there, so only the user can open it again.
     let _ = unsafe { SetForegroundWindow(hwnd) };
     let _ = unsafe { ShowWindow(hwnd, SW_MINIMIZE) };
     give_back();
-    quietly(window, || desktop.read(window)).unwrap();
-    assert!(!unsafe { IsIconic(hwnd) }.as_bool());
+    assert!(quietly(window, || desktop.read(window)).is_err());
+    assert!(unsafe { IsIconic(hwnd) }.as_bool());
     drop(browser);
     let _ = std::fs::remove_dir_all(profile);
 }

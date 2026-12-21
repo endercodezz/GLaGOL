@@ -515,7 +515,8 @@ fn live_name(element: &IUIAutomationElement) -> Result<String> {
 }
 
 fn live_process(element: &IUIAutomationElement) -> Result<String> {
-    let process = unsafe { element.CurrentProcessId() }.ok().and_then(|pid| process_name(pid as u32));
+    let pid = unsafe { element.CurrentProcessId() }.ok().filter(|pid| *pid as u32 != std::process::id());
+    let process = pid.and_then(|pid| process_name(pid as u32));
     match process {
         Some(process) if !is_hidden_app(&process) => Ok(process),
         _ => bail!("это окно закрыто для помощника"),
@@ -532,6 +533,10 @@ fn open_window(window: isize) -> Result<Window> {
     let info = find().context("такого окна нет, посмотри список окон заново")?;
     let hwnd = HWND(window as _);
     if unsafe { IsIconic(hwnd) }.as_bool() {
+        // These come to the front by themselves, and Windows does not let give the focus back.
+        if keys::is_chromium(hwnd) {
+            bail!("окно свёрнуто и при развороте отнимет у пользователя фокус, попроси развернуть его");
+        }
         let _ = unsafe { ShowWindow(hwnd, SW_SHOWNOACTIVATE) };
         if unsafe { IsIconic(hwnd) }.as_bool() {
             bail!("окно свёрнуто и не разворачивается, попроси пользователя развернуть его");
@@ -550,6 +555,10 @@ pub fn windows() -> Vec<Window> {
             let title = clean(&title(hwnd), NAME_LIMIT);
             let mut pid = 0;
             unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+            // The assistant must not press "Allow" in its own window.
+            if pid == std::process::id() {
+                return None;
+            }
             // A program that cannot be identified could be a hidden one.
             let process = process_name(pid).filter(|process| !is_hidden_app(process))?;
             let desktop = title == "Program Manager" && process.eq_ignore_ascii_case("explorer");
