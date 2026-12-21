@@ -3,7 +3,17 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.0.0"
+version = "0.1.0"
 edition = "2024"
+rust-version = "1.95"
 license = "MIT"
 repository = "https://github.com/endercodezz/GLaGOL"
+
+[profile.release]
+codegen-units = 1
+lto = "thin"
+strip = true
+
+[profile.dev]
+# Faster builds; panics still show the place.
+debug = "line-tables-only"

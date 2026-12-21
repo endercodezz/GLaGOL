@@ -3,14 +3,38 @@ name = "glagol"
 description = "GLaGOL: голосовой помощник для Windows"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 publish = false
+default-run = "glagol"
 
 [dependencies]
 anyhow = "1.0.105"
-reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
+cpal = "0.18.2"
+dirs = "7.0.0"
+eframe = { version = "0.38.1", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow", "links", "system_fonts", "wayland", "x11"] }
+fastrand = "2"
+global-hotkey = "0.11.0"
+keyring = "4.2.0"
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "api-17"] }
+raw-window-handle = "0.6"
+reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls", "system-proxy"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
-tokio = { version = "1.54.2", features = ["macros", "rt", "process", "io-util", "net", "time"] }
-windows = { version = "0.101.0", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_System_Com", "Win32_System_Ole", "Win32_System_Threading", "Win32_System_Variant", "Win32_UI_Accessibility", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_WindowsAndMessaging"] }
+sha2 = "0.11"
+tokio = { version = "1.54.2", features = ["macros", "rt", "process", "io-util", "net", "sync", "time"] }
+tokio-util = "0.7"
+unicode-normalization = "0.1"
+zip = { version = "9", default-features = false, features = ["deflate"] }
+
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+tray-icon = { version = "0.28.0", default-features = false }
+
+[target.'cfg(windows)'.dependencies]
+velopack = "1.2.161"
+windows = { version = "0.101.0", features = ["Foundation", "Foundation_Collections", "Media_Control", "Media_Core", "Media_SpeechSynthesis", "Storage_Streams", "Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Media_Audio", "Win32_Media_Audio_Endpoints", "Win32_Security", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Diagnostics_Debug", "Win32_System_Ole", "Win32_System_Registry", "Win32_System_Threading", "Win32_System_Variant", "Win32_UI_Accessibility", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_WindowsAndMessaging"] }
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
