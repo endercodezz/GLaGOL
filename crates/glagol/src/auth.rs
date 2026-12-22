@@ -10,11 +10,6 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 
-/// Where the brain gets a valid access token.
-pub trait Tokens {
-    async fn token(&mut self) -> Result<String>;
-}
-
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Reply {
@@ -39,7 +34,7 @@ pub struct Login {
 impl Login {
     /// The login program is installed next to the core.
     pub fn locate() -> Result<Self> {
-        let program = std::env::current_exe()?.with_file_name("glagol-login.exe");
+        let program = std::env::current_exe()?.with_file_name(format!("glagol-login{}", std::env::consts::EXE_SUFFIX));
         if !program.is_file() {
             bail!("Не найдена программа входа: {}", program.display());
         }
@@ -47,14 +42,12 @@ impl Login {
     }
 
     async fn run(&self, command: &str, limit: Duration) -> Result<Reply> {
-        let child = tokio::process::Command::new(&self.program)
-            .arg(command)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .kill_on_drop(true)
-            .spawn()
-            .context("Не удалось запустить программу входа")?;
+        let mut program = tokio::process::Command::new(&self.program);
+        program.arg(command).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true);
+        // A window program has no console, and Windows would show a new one.
+        #[cfg(windows)]
+        program.creation_flags(0x0800_0000);
+        let child = program.spawn().context("Не удалось запустить программу входа")?;
         let output = tokio::time::timeout(limit, child.wait_with_output())
             .await
             .context("Программа входа не ответила вовремя")??;
@@ -78,10 +71,9 @@ impl Login {
         self.cached = None;
         self.run("logout", Duration::from_secs(60)).await.map(|_| ())
     }
-}
 
-impl Tokens for Login {
-    async fn token(&mut self) -> Result<String> {
+    /// A token that works for at least another minute.
+    pub async fn token(&mut self) -> Result<String> {
         let now_ms = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis() as u64;
         if let Some(cached) = &self.cached
             && cached.expires_at_ms > now_ms + 60_000
@@ -107,8 +99,8 @@ fn parse_reply(stdout: &[u8]) -> Result<Reply> {
     }
     let code = reply.code.as_deref().unwrap_or("unknown");
     match code {
-        "sign_in_required" => bail!("Сначала войди через ChatGPT: glagol login"),
-        "sharing_not_enabled" => bail!("Доступ к тарифу ChatGPT не разрешён. Войди заново: glagol login"),
+        "sign_in_required" => bail!("Сначала войди в ChatGPT в настройках"),
+        "sharing_not_enabled" => bail!("Доступ к тарифу ChatGPT не разрешён. Войди заново в настройках"),
         _ => bail!("{} ({code})", reply.message.as_deref().unwrap_or("Ошибка входа")),
     }
 }
@@ -133,6 +125,6 @@ mod tests {
     #[test]
     fn explains_a_missing_sign_in() {
         let error = parse_reply(br#"{"ok":false,"code":"sign_in_required","message":"x"}"#).err().unwrap();
-        assert!(error.to_string().contains("glagol login"));
+        assert!(error.to_string().contains("Сначала войди"));
     }
 }

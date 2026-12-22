@@ -1,243 +1,131 @@
 //! What the assistant can do, as the model sees it.
 
-use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use std::sync::mpsc;
 
-use anyhow::{Context, Result, bail};
-use serde_json::{Value, json};
+use anyhow::{Context, Result};
+use serde_json::Value;
+use tokio::sync::oneshot;
+use tokio_util::sync::CancellationToken;
 
-use crate::apps;
-use crate::desktop::{Confirm, Desktop, Window, windows};
-use crate::safety::is_risky_name;
+use crate::llm::ToolSpec;
+
+#[cfg(windows)]
+pub mod windows;
 
 pub trait Tools {
-    /// Definitions in the Responses API format.
-    fn definitions(&self) -> Value;
+    fn specs(&self) -> &[ToolSpec];
+    /// What the assistant is about to do, for the user.
+    fn label(&self, name: &str, arguments: &Value) -> String;
     /// Runs a tool and returns a short result for the model.
-    fn call(&mut self, name: &str, arguments: &Value) -> Result<String>;
+    async fn call(&mut self, name: &str, arguments: &Value) -> Result<String>;
 }
 
-pub struct WindowsTools {
-    desktop: Option<Desktop>,
-    confirm: Box<dyn FnMut(&str) -> bool>,
+/// Shows a question to the user and returns true only for a "yes". The token
+/// is cancelled when the user stops the assistant and the answer is not needed.
+pub type Confirm = Box<dyn FnMut(&str, &CancellationToken) -> bool + Send>;
+
+enum Job {
+    // Nobody takes the jobs on other systems yet.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    Call {
+        name: String,
+        arguments: Value,
+        by_user: bool,
+        stop: CancellationToken,
+        reply: oneshot::Sender<Result<String>>,
+    },
+    NewDialog,
 }
 
-/// English names of programs that every Windows has, whatever its language.
-const SYSTEM_APPS: [(&str, &str); 4] = [
-    ("notepad", r"System32\notepad.exe"),
-    ("calculator", r"System32\calc.exe"),
-    ("paint", r"System32\mspaint.exe"),
-    ("explorer", "explorer.exe"),
-];
-
-fn system_app(app: &str) -> Option<PathBuf> {
-    let (_, relative) = SYSTEM_APPS.iter().find(|(name, _)| app.eq_ignore_ascii_case(name))?;
-    Some(PathBuf::from(std::env::var_os("SystemRoot")?).join(relative))
+/// Tools wait for windows and for the user, so they live in a thread of their own.
+pub struct Hands {
+    specs: Vec<ToolSpec>,
+    jobs: mpsc::Sender<Job>,
 }
 
-/// Only programs from the Start menu, so the model cannot run a command of its own.
-fn start(app: &str, confirm: Confirm) -> Result<String> {
-    if let Some(path) = system_app(app) {
-        std::process::Command::new(path).spawn().context("программа не запустилась")?;
-        return Ok(app.into());
-    }
-    let installed = apps::installed()?;
-    let Some(found) = apps::pick(&installed, app) else {
-        let names: Vec<_> = installed.iter().map(|app| app.name.as_str()).filter(|name| !is_risky_name(name)).collect();
-        bail!("программы «{app}» нет в меню «Пуск». Есть: {}", names.join("; "));
-    };
-    if is_risky_name(&found.name) && !confirm(&format!("Запустить «{}»?", found.name)) {
-        bail!("пользователь не разрешил это действие, не повторяй его и не ищи обход");
-    }
-    apps::start(found)?;
-    Ok(found.name.clone())
-}
-
-/// Starts a program and waits for its window, so the model can read it at once.
-fn open_app(app: &str, confirm: Confirm) -> Result<String> {
-    let active = |list: &[Window]| list.iter().find(|w| w.active).map(|w| w.id);
-    let before = windows();
-    let name = start(app, confirm)?;
-    let start = Instant::now();
-    while start.elapsed() < Duration::from_secs(8) {
-        std::thread::sleep(Duration::from_millis(100));
-        let now = windows();
-        let is_new = |w: &&Window| before.iter().all(|old| old.id != w.id);
-        // A program that was already open only comes to the front.
-        let came_forward = |w: &&Window| w.active && active(&before) != Some(w.id);
-        if let Some(window) = now.iter().find(is_new).or_else(|| now.iter().find(came_forward)) {
-            return Ok(format!("{name}: открыто окно {} «{}» ({})", window.id, window.title, window.process));
+impl Hands {
+    pub fn new(confirm: Confirm) -> Self {
+        let (jobs, queue) = mpsc::channel();
+        #[cfg(windows)]
+        {
+            std::thread::spawn(move || work(&queue, confirm));
+            Self { specs: windows::specs(), jobs }
+        }
+        // Other systems have no hands yet: the assistant only talks there.
+        #[cfg(not(windows))]
+        {
+            drop((queue, confirm));
+            Self { specs: Vec::new(), jobs }
         }
     }
-    Ok(format!("{name}: запуск прошёл, но новое окно не появилось. Открытые окна:\n{}", list(&windows())))
+
+    pub fn new_dialog(&self) {
+        let _ = self.jobs.send(Job::NewDialog);
+    }
 }
 
-pub fn list(windows: &[Window]) -> String {
-    if windows.is_empty() {
-        return "Открытых окон нет".into();
-    }
-    let line = |w: &Window| {
-        let active = if w.active { ", активное" } else { "" };
-        format!("{}: «{}» ({}){active}", w.id, w.title, w.process)
-    };
-    windows.iter().map(line).collect::<Vec<_>>().join("\n")
-}
-
-impl WindowsTools {
-    /// `confirm` shows a question to the user and returns true only for a "yes".
-    pub fn new(confirm: impl FnMut(&str) -> bool + 'static) -> Self {
-        Self { desktop: None, confirm: Box::new(confirm) }
-    }
-
-    fn desktop(&mut self) -> Result<(&mut Desktop, Confirm<'_>)> {
-        if self.desktop.is_none() {
-            self.desktop = Some(Desktop::new()?);
+#[cfg(windows)]
+fn work(queue: &mpsc::Receiver<Job>, mut confirm: Confirm) {
+    let mut tools = windows::WindowsTools::default();
+    for job in queue {
+        match job {
+            Job::NewDialog => tools.new_dialog(),
+            Job::Call { name, arguments, by_user, stop, reply } => {
+                if !stop.is_cancelled() {
+                    let mut ask = |question: &str| confirm(question, &stop) && !stop.is_cancelled();
+                    let result = if by_user {
+                        tools.call_for_user(&name, &arguments, &mut ask)
+                    } else {
+                        tools.call(&name, &arguments, &mut ask)
+                    };
+                    let _ = reply.send(result);
+                }
+            }
         }
-        Ok((self.desktop.as_mut().context("no desktop")?, &mut *self.confirm))
-    }
-
-    pub fn read(&mut self, window: isize) -> Result<String> {
-        self.desktop()?.0.read(window)
     }
 }
 
-fn number<T: TryFrom<i64>>(arguments: &Value, key: &str) -> Result<T> {
-    let number = arguments[key].as_i64().and_then(|n| T::try_from(n).ok());
-    number.with_context(|| format!("{key} is missing or wrong"))
-}
-
-fn function(name: &str, description: &str, properties: Value) -> Value {
-    let required: Vec<_> = properties.as_object().into_iter().flat_map(|p| p.keys()).collect();
-    json!({
-        "type": "function",
-        "name": name,
-        "description": description,
-        "strict": true,
-        "parameters": {
-            "type": "object",
-            "required": required,
-            "properties": properties,
-            "additionalProperties": false
-        }
-    })
-}
-
-impl Tools for WindowsTools {
-    fn definitions(&self) -> Value {
-        json!([{
-            "type": "namespace",
-            "name": "windows",
-            "description": "See and control programs on the user's Windows computer. The user's mouse is not used.",
-            "tools": [
-                function(
-                    "open_app",
-                    "Open any installed program for the user and get its window id. \
-                     If the program is already in list_windows, read that window instead.",
-                    json!({ "app": {
-                        "type": "string",
-                        "description": "Name as in the Start menu, for example Telegram. Also: notepad, calculator, paint, explorer."
-                    } })
-                ),
-                function("list_windows", "List open windows from front to back, with ids.", json!({})),
-                function(
-                    "read_window",
-                    "Read a window as text. Elements you can act on have numbers. Read again to see what changed; \
-                     old numbers of that window stop working.",
-                    json!({ "window": { "type": "integer", "description": "Window id." } })
-                ),
-                function(
-                    "find_in_window",
-                    "Find elements by a part of their text in the whole window, also outside the visible part. \
-                     Good for long lists, such as chats.",
-                    json!({ "window": { "type": "integer" }, "text": { "type": "string" } })
-                ),
-                function(
-                    "press",
-                    "Press a button, link, menu item, checkbox or list row by its number. \
-                     Several presses in a row can be sent together; they run in order.",
-                    json!({ "element": { "type": "integer" } })
-                ),
-                function(
-                    "set_text",
-                    "Put text into a field by its number. It replaces the whole text of the field.",
-                    json!({ "element": { "type": "integer" }, "text": { "type": "string" } })
-                )
-            ]
-        }])
+impl Tools for Hands {
+    fn specs(&self) -> &[ToolSpec] {
+        &self.specs
     }
 
-    fn call(&mut self, name: &str, arguments: &Value) -> Result<String> {
+    fn label(&self, name: &str, arguments: &Value) -> String {
+        let text = |key: &str| crate::safety::clean(arguments[key].as_str().unwrap_or_default(), 60);
         match name {
-            "open_app" => open_app(arguments["app"].as_str().context("app is missing")?, &mut *self.confirm),
-            "list_windows" => Ok(list(&windows())),
-            "read_window" => self.read(number(arguments, "window")?),
-            "find_in_window" => {
-                let text = arguments["text"].as_str().context("text is missing")?;
-                self.desktop()?.0.find(number(arguments, "window")?, text)
-            }
-            "press" => {
-                let element = number(arguments, "element")?;
-                let (desktop, confirm) = self.desktop()?;
-                desktop.press(element, confirm)
-            }
-            "set_text" => {
-                let element = number(arguments, "element")?;
-                let text = arguments["text"].as_str().context("text is missing")?;
-                let (desktop, confirm) = self.desktop()?;
-                desktop.set_text(element, text, confirm)
-            }
-            _ => bail!("unknown tool"),
+            "open_app" => format!("Открываю «{}»", text("app")),
+            "open_link" => format!("Открываю {}", text("url")),
+            "list_windows" => "Смотрю, что открыто".into(),
+            "read_window" => "Читаю окно".into(),
+            "find_in_window" => format!("Ищу «{}»", text("text")),
+            "press" => "Нажимаю".into(),
+            "set_text" => format!("Пишу «{}»", text("text")),
+            "press_key" => format!("Нажимаю клавишу {}", text("key")),
+            "media" | "set_volume" => "Управляю звуком".into(),
+            "now_playing" => "Смотрю, что играет".into(),
+            "close_app" => format!("Закрываю «{}»", text("app")),
+            _ => "Работаю".into(),
         }
+    }
+
+    async fn call(&mut self, name: &str, arguments: &Value) -> Result<String> {
+        self.send(name, arguments, false).await
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn refuses_programs_outside_the_start_menu() {
-        for app in [r"C:\Windows\System32\cmd.exe", r"..\System32\cmd.exe", "https://example.com", ""] {
-            assert!(start(app, &mut |_| true).is_err(), "{app}");
-        }
-        let mut tools = WindowsTools::new(|_| false);
-        assert!(tools.call("open_app", &json!({})).is_err());
-        assert!(tools.call("delete_files", &json!({})).is_err());
-        assert!(tools.call("press", &json!({ "element": -1 })).is_err());
+impl Hands {
+    /// The user asked for exactly this in their own words, without the model between them.
+    pub async fn call_for_user(&self, name: &str, arguments: &Value) -> Result<String> {
+        self.send(name, arguments, true).await
     }
 
-    #[test]
-    fn notepad_resolves_to_the_system_folder() {
-        assert!(system_app("Notepad").unwrap().is_file());
-    }
-
-    /// Opens a real calculator: `cargo test -- --ignored`.
-    #[test]
-    #[ignore = "opens the calculator"]
-    fn calculates_in_the_calculator() {
-        let mut tools = WindowsTools::new(|question| panic!("unexpected question: {question}"));
-        let installed = apps::installed().unwrap();
-        let app = ["Калькулятор", "Calculator"].into_iter().find(|name| installed.iter().any(|a| a.name == *name));
-        let opened = tools.call("open_app", &json!({ "app": app })).unwrap();
-        let window: isize = opened.split("окно ").nth(1).unwrap().split(' ').next().unwrap().parse().unwrap();
-        let text = tools.read(window).unwrap();
-        for names in [
-            ["«Один»", "«One»"],
-            ["«Два»", "«Two»"],
-            ["«Умножить на»", "«Multiply by»"],
-            ["«Семь»", "«Seven»"],
-            ["«Равно»", "«Equals»"],
-        ] {
-            let line = text.lines().find(|line| names.iter().any(|name| line.contains(name)));
-            let element: u32 =
-                line.unwrap_or_else(|| panic!("no {names:?} in\n{text}")).split(':').next().unwrap().parse().unwrap();
-            tools.call("press", &json!({ "element": element })).unwrap();
-        }
-        let text = tools.read(window).unwrap();
-        assert!(text.contains("84"), "{text}");
-        let close = text.lines().find(|line| line.contains("«Закрыть") || line.contains("«Close"));
-        if let Some(element) = close.and_then(|line| line.split(':').next()?.parse::<u32>().ok()) {
-            tools.call("press", &json!({ "element": element })).unwrap();
-        }
+    async fn send(&self, name: &str, arguments: &Value, by_user: bool) -> Result<String> {
+        let stop = CancellationToken::new();
+        // If the user stops the assistant, this call is dropped and cancels its job.
+        let _guard = stop.clone().drop_guard();
+        let (reply, answer) = oneshot::channel();
+        let job = Job::Call { name: name.into(), arguments: arguments.clone(), by_user, stop, reply };
+        self.jobs.send(job).ok().context("tools are not available")?;
+        answer.await.context("the tool failed")?
     }
 }

@@ -1,5 +1,7 @@
 //! Eyes and hands: windows as text and actions through UI Automation.
-//! Nothing here moves the mouse, sends keys or changes the active window.
+//! Nothing here moves the mouse, uses the keyboard or changes the active window.
+
+mod keys;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write;
@@ -15,13 +17,13 @@ use windows::Win32::System::Threading::{
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::WindowsAndMessaging::{
-    BM_CLICK, EnumWindows, GW_OWNER, GWL_EXSTYLE, GetClassNameW, GetForegroundWindow, GetWindow, GetWindowLongPtrW,
-    GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, PostMessageW,
-    SW_SHOWNOACTIVATE, ShowWindow, WS_EX_TOOLWINDOW,
+    BM_CLICK, EnumChildWindows, EnumWindows, GW_OWNER, GWL_EXSTYLE, GetClassNameW, GetForegroundWindow, GetWindow,
+    GetWindowLongPtrW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
+    PostMessageW, SW_SHOWNOACTIVATE, ShowWindow, WS_EX_TOOLWINDOW,
 };
 use windows::core::{BOOL, BSTR, PWSTR};
 
-use crate::safety::{clean, is_hidden_app, is_risky_name, is_risky_row, is_secret_field, is_settings_app};
+use crate::safety::{clean, is_hidden_app, is_risky_name, is_risky_row, is_secret_field, is_settings_app, is_terminal};
 
 const MAX_ELEMENTS: usize = 400;
 const NAME_LIMIT: usize = 80;
@@ -107,6 +109,7 @@ impl Desktop {
         let info = open_window(window)?;
         let mut found = self.scan(hwnd)?;
         if self.warmed_up.insert(window) {
+            self.wake_page(hwnd);
             // Browsers build their tree only after the first question.
             let start = Instant::now();
             loop {
@@ -184,6 +187,18 @@ impl Desktop {
             shown += 1;
         }
         if shown == 0 { Ok("ничего не нашлось".into()) } else { Ok(text) }
+    }
+
+    /// Chromium describes a page only after someone asks the page itself, not its frame.
+    fn wake_page(&self, hwnd: HWND) {
+        if !keys::is_chromium(hwnd) {
+            return;
+        }
+        let mut children: Vec<HWND> = Vec::new();
+        let _ = unsafe { EnumChildWindows(Some(hwnd), Some(collect), LPARAM(&raw mut children as isize)) };
+        for page in children.into_iter().filter(|child| class_name(*child) == "Chrome_RenderWidgetHostHWND") {
+            let _ = self.scan_all(page, &self.anywhere);
+        }
     }
 
     /// What is really on the screen: some programs call every row of a long list visible.
@@ -325,12 +340,51 @@ impl Desktop {
         }
     }
 
+    /// Names of the keys that `press_key` knows.
+    pub fn key_names() -> Vec<&'static str> {
+        keys::KEYS.iter().map(|key| key.name).collect()
+    }
+
+    pub fn press_key(&mut self, id: u32, key: &str, confirm: Confirm) -> Result<String> {
+        let key = keys::KEYS.iter().find(|k| k.name == key).context("такой клавиши нет")?;
+        let known = self.known(id)?;
+        let element = &known.element;
+        let name = live_name(element)?;
+        if is_password(known, &name) {
+            bail!("это поле для пароля, его заполняет сам пользователь");
+        }
+        let process = live_process(element)?;
+        let window = known.window;
+        if is_terminal(&process, &class_name(HWND(window as _))) {
+            bail!("в терминале клавиши нажимает сам пользователь");
+        }
+        if key.risky || is_settings_app(&process) {
+            let content =
+                || if is_editable(known.kind) { field_text(element, DOCUMENT_LIMIT as i32) } else { Ok(String::new()) };
+            let before = content().context("не вышло прочитать поле перед нажатием")?;
+            let label = clean(&name, NAME_LIMIT);
+            let mut question = format!("Нажать {} в «{label}», окно «{}»?", key.name, window_label(known));
+            if !before.trim().is_empty() {
+                let _ = write!(question, " Текст: «{}»", clean(&before, DOCUMENT_LIMIT));
+            }
+            ask(confirm, &question)?;
+            // The user agreed to this text only.
+            if live_name(element)? != name || content().ok() != Some(before) {
+                bail!("поле изменилось, пока пользователь отвечал, прочитай окно заново");
+            }
+        }
+        keys::press(HWND(window as _), element, key)?;
+        if key.risky {
+            self.typed.remove(&window);
+        }
+        Ok(format!("клавиша {} отправлена, прочитай окно, чтобы увидеть результат", key.name))
+    }
+
     pub fn set_text(&mut self, id: u32, text: &str, confirm: Confirm) -> Result<String> {
         let known = self.known(id)?;
         let element = &known.element;
         let name = live_name(element)?;
-        let password = unsafe { element.CurrentIsPassword() }.map_or(true, |b| b.as_bool());
-        if known.secret || password || (known.kind == UIA_EditControlTypeId && is_secret_field(&name)) {
+        if is_password(known, &name) {
             bail!("это поле для пароля, его заполняет сам пользователь");
         }
         let process = live_process(element)?;
@@ -350,14 +404,25 @@ impl Desktop {
             );
             ask(confirm, &question)?;
         }
-        unsafe { value.SetValue(&BSTR::from(text)) }.context("поле не приняло текст")?;
         let window = known.window;
         let squeeze = |text: &str| text.split_whitespace().collect::<String>();
-        let now = unsafe { value.CurrentValue() };
+        let arrived =
+            || unsafe { value.CurrentValue() }.is_ok_and(|now| squeeze(&now.display().to_string()) == squeeze(text));
+        let is_empty = old.is_ok_and(|old| old.is_empty());
+        let typed = keys::retype(HWND(window as _), element, text, is_empty)?;
+        if !typed {
+            unsafe { value.SetValue(&BSTR::from(text)) }.context("поле не приняло текст")?;
+        }
+        let start = Instant::now();
+        while typed && !arrived() && start.elapsed() < Duration::from_secs(3) {
+            std::thread::sleep(Duration::from_millis(30));
+        }
+        let arrived = arrived();
         self.typed.insert(window, text.to_owned());
-        match now {
-            Ok(now) if squeeze(&now.display().to_string()) == squeeze(text) => Ok("текст введён".into()),
-            _ => Ok("текст отправлен в поле, но проверить его не вышло, прочитай окно".into()),
+        if arrived {
+            Ok("текст введён".into())
+        } else {
+            Ok("текст отправлен в поле, но проверить его не вышло, прочитай окно".into())
         }
     }
 }
@@ -414,9 +479,7 @@ fn winforms_button(element: &IUIAutomationElement) -> Option<HWND> {
             return None;
         }
         let hwnd = element.CurrentNativeWindowHandle().ok().filter(|hwnd| !hwnd.is_invalid())?;
-        let mut class = [0; 64];
-        let length = GetClassNameW(hwnd, &mut class) as usize;
-        String::from_utf16_lossy(&class[..length]).starts_with("WindowsForms10.BUTTON").then_some(hwnd)
+        class_name(hwnd).starts_with("WindowsForms10.BUTTON").then_some(hwnd)
     }
 }
 
@@ -430,10 +493,21 @@ fn field_text(element: &IUIAutomationElement, limit: i32) -> Result<String> {
             }
         }
         match element.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId) {
-            Ok(pattern) => Ok(pattern.DocumentRange()?.GetText(limit)?.display().to_string()),
+            Ok(pattern) => {
+                let text = pattern.DocumentRange()?.GetText(limit)?.display().to_string();
+                // An empty editor in Chromium gives its own label as the text.
+                let is_label = element.CurrentName().is_ok_and(|name| name.display().to_string().trim() == text.trim());
+                Ok(if is_label { String::new() } else { text })
+            }
             Err(_) => Ok(String::new()),
         }
     }
+}
+
+fn is_password(known: &Known, live_name: &str) -> bool {
+    known.secret
+        || unsafe { known.element.CurrentIsPassword() }.map_or(true, |b| b.as_bool())
+        || (known.kind == UIA_EditControlTypeId && is_secret_field(live_name))
 }
 
 fn live_name(element: &IUIAutomationElement) -> Result<String> {
@@ -441,7 +515,8 @@ fn live_name(element: &IUIAutomationElement) -> Result<String> {
 }
 
 fn live_process(element: &IUIAutomationElement) -> Result<String> {
-    let process = unsafe { element.CurrentProcessId() }.ok().and_then(|pid| process_name(pid as u32));
+    let pid = unsafe { element.CurrentProcessId() }.ok().filter(|pid| *pid as u32 != std::process::id());
+    let process = pid.and_then(|pid| process_name(pid as u32));
     match process {
         Some(process) if !is_hidden_app(&process) => Ok(process),
         _ => bail!("это окно закрыто для помощника"),
@@ -458,6 +533,10 @@ fn open_window(window: isize) -> Result<Window> {
     let info = find().context("такого окна нет, посмотри список окон заново")?;
     let hwnd = HWND(window as _);
     if unsafe { IsIconic(hwnd) }.as_bool() {
+        // These come to the front by themselves, and Windows does not let give the focus back.
+        if keys::is_chromium(hwnd) {
+            bail!("окно свёрнуто и при развороте отнимет у пользователя фокус, попроси развернуть его");
+        }
         let _ = unsafe { ShowWindow(hwnd, SW_SHOWNOACTIVATE) };
         if unsafe { IsIconic(hwnd) }.as_bool() {
             bail!("окно свёрнуто и не разворачивается, попроси пользователя развернуть его");
@@ -476,6 +555,10 @@ pub fn windows() -> Vec<Window> {
             let title = clean(&title(hwnd), NAME_LIMIT);
             let mut pid = 0;
             unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+            // The assistant must not press "Allow" in its own window.
+            if pid == std::process::id() {
+                return None;
+            }
             // A program that cannot be identified could be a hidden one.
             let process = process_name(pid).filter(|process| !is_hidden_app(process))?;
             let desktop = title == "Program Manager" && process.eq_ignore_ascii_case("explorer");
@@ -485,13 +568,14 @@ pub fn windows() -> Vec<Window> {
         .collect()
 }
 
+unsafe extern "system" fn collect(hwnd: HWND, list: LPARAM) -> BOOL {
+    unsafe { (*(list.0 as *mut Vec<HWND>)).push(hwnd) };
+    true.into()
+}
+
 fn top_windows() -> Vec<HWND> {
-    unsafe extern "system" fn add(hwnd: HWND, list: LPARAM) -> BOOL {
-        unsafe { (*(list.0 as *mut Vec<HWND>)).push(hwnd) };
-        true.into()
-    }
     let mut list = Vec::new();
-    let _ = unsafe { EnumWindows(Some(add), LPARAM(&raw mut list as isize)) };
+    let _ = unsafe { EnumWindows(Some(collect), LPARAM(&raw mut list as isize)) };
     list
 }
 
@@ -506,6 +590,12 @@ fn is_shown(hwnd: HWND) -> bool {
 
 fn is_tool(hwnd: HWND) -> bool {
     unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW.0 != 0 }
+}
+
+fn class_name(hwnd: HWND) -> String {
+    let mut buffer = [0; 64];
+    let length = unsafe { GetClassNameW(hwnd, &mut buffer) };
+    String::from_utf16_lossy(&buffer[..length as usize])
 }
 
 fn title(hwnd: HWND) -> String {
