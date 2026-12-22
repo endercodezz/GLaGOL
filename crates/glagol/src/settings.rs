@@ -180,6 +180,16 @@ impl Settings {
         self.providers.push(provider);
     }
 
+    /// ChatGPT comes first in the list. It is never there twice: all of them would share one sign-in.
+    pub fn use_chatgpt(&mut self) {
+        let chatgpt = match self.providers.iter().position(|p| p.kind == Kind::ChatGpt) {
+            Some(place) => self.providers.remove(place),
+            None => Provider::chatgpt(),
+        };
+        self.active = chatgpt.id.clone();
+        self.providers.insert(0, chatgpt);
+    }
+
     pub fn remove(&mut self, id: &str) {
         self.providers.retain(|p| p.id != id);
         if self.active == id {
@@ -222,6 +232,19 @@ mod tests {
         assert_eq!(settings.name, "Жорж");
         assert_eq!(settings.voice.speed, 1.6);
         assert_eq!(settings.hotkeys, Hotkeys::default());
+    }
+
+    #[test]
+    fn chatgpt_comes_first_and_only_once() {
+        let mut settings = Settings::default();
+        settings.add(Provider::compatible("Ollama", ""));
+        settings.use_chatgpt();
+        settings.providers[0].model = "luna".into();
+        settings.active = settings.providers[1].id.clone();
+        settings.use_chatgpt();
+        assert_eq!(settings.providers.len(), 2);
+        assert_eq!(settings.current().unwrap().model, "luna");
+        assert_eq!(settings.providers[0].id, settings.active);
     }
 
     #[test]
