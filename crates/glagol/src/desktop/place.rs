@@ -4,16 +4,48 @@ use anyhow::{Context, Result, bail};
 use windows::Win32::Foundation::{HWND, LPARAM, RECT};
 use windows::Win32::Graphics::Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{
-    EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
+    EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromRect,
+    MonitorFromWindow,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GWL_STYLE, GetWindowLongPtrW, GetWindowRect, IsIconic, IsZoomed, SW_MAXIMIZE, SW_SHOWMINNOACTIVE,
-    SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOZORDER, SetForegroundWindow, SetWindowPos, ShowWindow, WS_THICKFRAME,
+    GWL_EXSTYLE, GWL_STYLE, GetWindowLongPtrW, GetWindowRect, HWND_NOTOPMOST, HWND_TOPMOST, IsIconic, IsZoomed,
+    SW_MAXIMIZE, SW_SHOWMINNOACTIVE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+    SetForegroundWindow, SetWindowPos, ShowWindow, WS_EX_TOPMOST, WS_THICKFRAME,
 };
 use windows::core::BOOL;
 
-pub const PLACES: [&str; 10] =
-    ["same", "full", "left", "right", "top", "bottom", "center", "minimize", "restore", "front"];
+pub const PLACES: [&str; 11] =
+    ["same", "full", "left", "right", "top", "bottom", "center", "minimize", "restore", "front", "back"];
+/// Said instead of "done" when nothing has moved.
+pub const ALREADY: &str = "окно уже там, ничего не изменилось";
+
+/// Where a window was, to put it back.
+#[derive(Clone, Copy)]
+pub struct Spot {
+    area: RECT,
+    is_full: bool,
+}
+
+impl Spot {
+    pub fn of(window: HWND) -> Self {
+        let mut area = RECT::default();
+        let _ = unsafe { GetWindowRect(window, &mut area) };
+        Self { area, is_full: unsafe { IsZoomed(window) }.as_bool() }
+    }
+
+    pub fn put_back(self, window: HWND) -> Result<String> {
+        let area = self.area;
+        let handle = unsafe { MonitorFromRect(&area, MONITOR_DEFAULTTONEAREST) };
+        let monitor = monitors().iter().position(|monitor| monitor.handle == handle).context("этого монитора нет")?;
+        let done = arrange(window, monitor + 1, if self.is_full { "full" } else { "same" })?;
+        if !self.is_full {
+            let (width, height) = (area.right - area.left, area.bottom - area.top);
+            unsafe { SetWindowPos(window, None, area.left, area.top, width, height, SWP_NOZORDER | SWP_NOACTIVATE) }
+                .context("окно не даёт себя двигать")?;
+        }
+        Ok(done)
+    }
+}
 
 /// The part of a monitor that the taskbar leaves free.
 struct Monitor {
@@ -22,7 +54,7 @@ struct Monitor {
     is_main: bool,
 }
 
-/// From left to right, so the numbers mean the same as on the desk.
+/// People call the main one the first. The others go from left to right.
 fn monitors() -> Vec<Monitor> {
     unsafe extern "system" fn collect(monitor: HMONITOR, _: HDC, _: *mut RECT, list: LPARAM) -> BOOL {
         unsafe { (*(list.0 as *mut Vec<HMONITOR>)).push(monitor) };
@@ -41,7 +73,7 @@ fn monitors() -> Vec<Monitor> {
             })
         })
         .collect();
-    monitors.sort_by_key(|monitor| (monitor.work.left, monitor.work.top));
+    monitors.sort_by_key(|monitor| (!monitor.is_main, monitor.work.left, monitor.work.top));
     monitors
 }
 
@@ -56,13 +88,50 @@ pub fn monitor_of(window: isize) -> Option<usize> {
     (monitors.len() > 1).then(|| number_of(&monitors, HWND(window as _)) + 1)
 }
 
+/// The number for "main", "other", "left" or "right" as seen from this window. Empty means the present one.
+pub fn monitor_called(window: isize, screen: &str) -> Result<usize> {
+    let monitors = monitors();
+    let now = number_of(&monitors, HWND(window as _));
+    let found = match screen {
+        "" => return Ok(0),
+        "main" => monitors.iter().position(|monitor| monitor.is_main),
+        "other" if monitors.len() == 2 => Some(1 - now),
+        "left" | "right" => {
+            let edge = |at: usize| monitors[at].work.left;
+            let others = (0..monitors.len()).filter(|at| match screen {
+                "left" => edge(*at) < edge(now),
+                _ => edge(*at) > edge(now),
+            });
+            others.min_by_key(|at| (edge(*at) - edge(now)).abs())
+        }
+        _ => None,
+    };
+    Ok(found.context("непонятно, какой это монитор")? + 1)
+}
+
+/// Splash screens and small dialogs do not.
+pub fn changes_size(window: isize) -> bool {
+    unsafe { GetWindowLongPtrW(HWND(window as _), GWL_STYLE) as u32 & WS_THICKFRAME.0 != 0 }
+}
+
+pub fn is_minimized(window: isize) -> bool {
+    unsafe { IsIconic(HWND(window as _)) }.as_bool()
+}
+
 pub fn describe_monitors() -> String {
     let monitors = monitors();
+    let main = monitors.iter().find(|monitor| monitor.is_main).map_or(0, |monitor| monitor.work.left);
     let line = |(index, monitor): (usize, &Monitor)| {
+        let side = match monitor.work.left - main {
+            _ if monitor.is_main => ", основной",
+            ..0 => ", слева от основного",
+            0 => "",
+            1.. => ", справа от основного",
+        };
         let (width, height) = (monitor.work.right - monitor.work.left, monitor.work.bottom - monitor.work.top);
-        format!("{}: {width}×{height}{}", index + 1, if monitor.is_main { ", главный" } else { "" })
+        format!("{}: {width}×{height}{side}", index + 1)
     };
-    format!("Мониторы слева направо: {}", monitors.iter().enumerate().map(line).collect::<Vec<_>>().join("; "))
+    format!("Мониторы: {}", monitors.iter().enumerate().map(line).collect::<Vec<_>>().join("; "))
 }
 
 /// `monitor` 0 means the one where the window is now.
@@ -76,12 +145,13 @@ pub fn arrange(window: HWND, monitor: usize, place: &str) -> Result<String> {
     let to = monitors.get(target).with_context(|| format!("такого монитора нет. {}", describe_monitors()))?;
     let from = monitors.get(now).context("нет мониторов")?;
     let was_full = unsafe { IsZoomed(window) }.as_bool();
+    let was_minimized = unsafe { IsIconic(window) }.as_bool();
     if place == "minimize" {
         let _ = unsafe { ShowWindow(window, SW_SHOWMINNOACTIVE) };
         return Ok("окно свёрнуто".into());
     }
     // A maximized or minimized window does not move.
-    if was_full || unsafe { IsIconic(window) }.as_bool() {
+    if was_full || was_minimized {
         let _ = unsafe { ShowWindow(window, SW_SHOWNOACTIVATE) };
     }
     let mut old = RECT::default();
@@ -104,14 +174,35 @@ pub fn arrange(window: HWND, monitor: usize, place: &str) -> Result<String> {
     if place == "full" {
         let _ = unsafe { ShowWindow(window, SW_MAXIMIZE) };
     }
-    if place == "front" && !unsafe { SetForegroundWindow(window) }.as_bool() {
-        return Ok("Windows не дала вывести окно вперёд, оно мигает на панели задач".into());
+    if place == "front" {
+        raise(window)?;
+        // Windows can refuse to give the keyboard, but the window is already seen.
+        let _ = unsafe { SetForegroundWindow(window) };
     }
     let arrived = number_of(&monitors, window);
     if arrived != target {
         bail!("окно осталось на мониторе {}", arrived + 1);
     }
-    Ok(format!("готово, окно на мониторе {}", arrived + 1))
+    let mut area = RECT::default();
+    unsafe { GetWindowRect(window, &mut area) }?;
+    let is_full = unsafe { IsZoomed(window) }.as_bool();
+    if arrived == now && !was_minimized && place != "front" && is_full == was_full && (area == old || is_full) {
+        return Ok(format!("{ALREADY}: монитор {}", now + 1));
+    }
+    let main = if monitors[arrived].is_main { ", это основной" } else { "" };
+    Ok(format!("готово, окно было на мониторе {}, теперь на мониторе {}{main}", now + 1, arrived + 1))
+}
+
+/// Puts the window above the others. The keyboard stays with the window that has it.
+pub fn raise(window: HWND) -> Result<()> {
+    let is_topmost = unsafe { GetWindowLongPtrW(window, GWL_EXSTYLE) } as u32 & WS_EX_TOPMOST.0 != 0;
+    // Windows ignores a plain request from the background, but not a visit to the layer above all.
+    let layers = if is_topmost { &[HWND_TOPMOST][..] } else { &[HWND_TOPMOST, HWND_NOTOPMOST] };
+    for layer in layers {
+        unsafe { SetWindowPos(window, Some(*layer), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) }
+            .context("окно не даёт себя поднять")?;
+    }
+    Ok(())
 }
 
 /// Where the window has to be. On another monitor it keeps its size, if it fits.

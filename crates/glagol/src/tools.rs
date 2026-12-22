@@ -1,6 +1,7 @@
 //! What the assistant can do, as the model sees it.
 
-use std::sync::mpsc;
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
@@ -36,6 +37,10 @@ pub trait Tools {
     async fn call(&mut self, name: &str, arguments: &Value) -> Result<Output>;
     /// What the last actions changed on the screen. `None` if nothing was done since the last look.
     async fn look(&mut self) -> Option<Output>;
+    /// What the model should know about the computer before it starts.
+    fn around(&self) -> Option<String> {
+        None
+    }
 }
 
 /// Shows a question to the user and returns true only for a "yes". The token
@@ -77,6 +82,8 @@ pub struct Hands {
     specs: Vec<ToolSpec>,
     jobs: mpsc::Sender<Job>,
     pub journal: journal::Now,
+    /// What was done to windows without the model. It has not seen this.
+    done: Arc<Mutex<VecDeque<String>>>,
 }
 
 impl Hands {
@@ -85,13 +92,13 @@ impl Hands {
         #[cfg(windows)]
         {
             std::thread::spawn(move || work(&queue, confirm));
-            Self { specs: windows::specs(), jobs, journal: Default::default() }
+            Self { specs: windows::specs(), jobs, journal: Default::default(), done: Default::default() }
         }
         // Other systems have no hands yet: the assistant only talks there.
         #[cfg(not(windows))]
         {
             drop((queue, confirm));
-            Self { specs: Vec::new(), jobs, journal: Default::default() }
+            Self { specs: Vec::new(), jobs, journal: Default::default(), done: Default::default() }
         }
     }
 
@@ -167,6 +174,22 @@ impl Tools for Hands {
         self.send(name, arguments, false).await
     }
 
+    fn around(&self) -> Option<String> {
+        #[cfg(windows)]
+        {
+            let done = self.done.lock().unwrap_or_else(PoisonError::into_inner);
+            let done: Vec<&str> = done.iter().map(String::as_str).collect();
+            let done = if done.is_empty() {
+                String::new()
+            } else {
+                format!(". Недавно сделано: {}", done.join("; "))
+            };
+            windows::around().map(|around| around + &done)
+        }
+        #[cfg(not(windows))]
+        None
+    }
+
     async fn look(&mut self) -> Option<Output> {
         if self.specs.is_empty() {
             return None;
@@ -186,7 +209,17 @@ impl Tools for Hands {
 impl Hands {
     /// The user asked for exactly this in their own words, without the model between them.
     pub async fn call_for_user(&self, name: &str, arguments: &Value) -> Result<String> {
-        Ok(self.send(name, arguments, true).await?.text)
+        let done = self.send(name, arguments, true).await?.text;
+        // Only what the program itself says about windows: nothing written by strangers.
+        if name == "arrange_app" {
+            let app = arguments["app"].as_str().unwrap_or("то же окно");
+            let mut list = self.done.lock().unwrap_or_else(PoisonError::into_inner);
+            list.push_back(format!("{app} — {done}"));
+            if list.len() > 5 {
+                list.pop_front();
+            }
+        }
+        Ok(done)
     }
 
     async fn send(&self, name: &str, arguments: &Value, by_user: bool) -> Result<Output> {

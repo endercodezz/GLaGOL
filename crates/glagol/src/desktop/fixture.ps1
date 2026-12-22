@@ -29,4 +29,10 @@ $secret.UseSystemPasswordChar = $true
 $null = Add CheckBox $null 'Option' 190
 $dialog = Add Button $null 'Open dialog' 220
 $dialog.Add_Click({ $null = [System.Windows.Forms.MessageBox]::Show($form, 'hello', "GLaGOL dialog $PID") })
+# A menu is a window of its own.
+$menu = New-Object System.Windows.Forms.ContextMenuStrip
+$null = $menu.Items.Add('Reply')
+$forward = $menu.Items.Add('Forward')
+$forward.Add_Click({ $status.Text = 'status: forwarded' })
+$form.ContextMenuStrip = $menu
 [System.Windows.Forms.Application]::Run($form)

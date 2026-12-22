@@ -3,7 +3,7 @@
 use anyhow::{Result, bail};
 use base64::Engine;
 use image::codecs::jpeg::JpegEncoder;
-use image::imageops::FilterType;
+use image::imageops::{FilterType, replace};
 use image::{DynamicImage, RgbImage};
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Gdi::{
@@ -25,21 +25,53 @@ pub struct Shot {
     pub width: u32,
     pub height: u32,
     /// The window at that moment, in pixels of the screen.
+    pub window: RECT,
+    /// The whole picture: the window and its open menus.
     pub area: RECT,
 }
 
-/// Works also for a window behind others. The picture never touches the disk.
-pub fn shoot(window: HWND) -> Result<Shot> {
+fn area_of(window: HWND) -> Result<RECT> {
     let mut area = RECT::default();
     unsafe { GetWindowRect(window, &mut area) }?;
+    Ok(area)
+}
+
+/// Works also for a window behind others. The picture never touches the disk.
+/// Menus are windows of their own, so they are put over the picture where they are on the screen.
+pub fn shoot(window: HWND, menus: &[HWND]) -> Result<Shot> {
+    let place = area_of(window)?;
+    let menus: Vec<_> = menus.iter().filter_map(|menu| Some((*menu, area_of(*menu).ok()?))).collect();
+    let area = menus.iter().fold(place, |all, (_, menu)| RECT {
+        left: all.left.min(menu.left),
+        top: all.top.min(menu.top),
+        right: all.right.max(menu.right),
+        bottom: all.bottom.max(menu.bottom),
+    });
     let (width, height) = (area.right - area.left, area.bottom - area.top);
     if width < 1 || height < 1 || width > 16_000 || height > 16_000 {
         bail!("у окна нет видимой части");
     }
-    let picture = DynamicImage::ImageRgb8(pixels(window, width, height)?);
-    if picture.as_bytes().iter().all(|value| *value == picture.as_bytes()[0]) {
+    let own = pixels(window, place.right - place.left, place.bottom - place.top)?;
+    if own.pixels().all(|pixel| pixel == own.get_pixel(0, 0)) {
         bail!("окно не даёт себя снять");
     }
+    let picture = if menus.is_empty() {
+        own
+    } else {
+        let mut whole = RgbImage::new(width as u32, height as u32);
+        let mut put = |part: &RgbImage, at: RECT| {
+            replace(&mut whole, part, i64::from(at.left - area.left), i64::from(at.top - area.top));
+        };
+        put(&own, place);
+        // From back to front: a submenu lies over its menu.
+        for (menu, at) in menus.iter().rev() {
+            if let Ok(part) = pixels(*menu, at.right - at.left, at.bottom - at.top) {
+                put(&part, *at);
+            }
+        }
+        whole
+    };
+    let picture = DynamicImage::ImageRgb8(picture);
     let picture = if width.max(height) as u32 > LONGEST {
         picture.resize(LONGEST, LONGEST, FilterType::Triangle)
     } else {
@@ -48,7 +80,7 @@ pub fn shoot(window: HWND) -> Result<Shot> {
     let mut jpeg = Vec::new();
     picture.write_with_encoder(JpegEncoder::new_with_quality(&mut jpeg, QUALITY))?;
     let url = format!("data:image/jpeg;base64,{}", base64::engine::general_purpose::STANDARD.encode(jpeg));
-    Ok(Shot { url, width: picture.width(), height: picture.height(), area })
+    Ok(Shot { url, width: picture.width(), height: picture.height(), window: place, area })
 }
 
 fn pixels(window: HWND, width: i32, height: i32) -> Result<RgbImage> {

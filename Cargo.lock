@@ -1590,6 +1590,7 @@ dependencies = [
  "sha2",
  "tokio",
  "tokio-util",
+ "toml",
  "tray-icon",
  "unicode-normalization",
  "velopack",

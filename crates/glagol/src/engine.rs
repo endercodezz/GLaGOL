@@ -21,7 +21,7 @@ use crate::brain::{Access, Brain, Event, Outcome};
 use crate::history::{Author, Chat, Entry, History};
 use crate::journal::{self, By, Journal, Record};
 use crate::llm::{Client, Endpoint, Model, Protocol, clean_base};
-use crate::reflex::{self, Media, Situation, Wish};
+use crate::reflex::{self, Media, Situation, Target, Wish};
 use crate::secrets;
 use crate::settings::{Engine as VoiceEngine, Kind, Provider, Settings};
 use crate::tools::Hands;
@@ -209,6 +209,7 @@ impl Engine {
     /// `wake` is called from other threads every time the view changes.
     pub fn start(folder: &Path, wake: impl Fn() + Send + Sync + 'static) -> Result<Self> {
         let (settings, notice) = Settings::load(folder);
+        let notice = notice.or(reflex::load(folder).err().map(|error| format!("{error:#}")));
         let keys = settings.providers.iter().map(|p| (p.id.clone(), has_key(p))).collect();
         let view = View { settings, notice, keys, ..View::default() };
         let shared = Arc::new(Shared {
@@ -305,6 +306,7 @@ struct Worker {
     shared: Arc<Shared>,
     commands: queue::WeakUnboundedSender<Command>,
     brain: Rc<AsyncMutex<Brain<Hands>>>,
+    client: Client,
     login: Rc<AsyncMutex<Option<Login>>>,
     history: History,
     speaker: Arc<Speaker>,
@@ -370,8 +372,10 @@ impl Worker {
             view.ready = ready;
             view.chats = chats;
         });
+        let brain = Brain::new(hands, &name)?;
         Ok(Self {
-            brain: Rc::new(AsyncMutex::new(Brain::new(hands, &name)?)),
+            client: brain.client(),
+            brain: Rc::new(AsyncMutex::new(brain)),
             shared,
             commands,
             login: Rc::default(),
@@ -412,6 +416,7 @@ impl Worker {
     async fn work(mut self, mut inbox: queue::UnboundedReceiver<Command>) {
         self.read_apps();
         self.wait_for_name();
+        self.prepare_model();
         Journal::new(&self.shared.folder).forget_old();
         while let Some(command) = inbox.recv().await {
             if let Err(error) = self.obey(command).await {
@@ -689,22 +694,25 @@ impl Worker {
                     () = stop.cancelled() => return close("stopped", None),
                     answer = fulfil(wishes, &brain.tools, &timers, &shared, &speaker) => answer,
                 };
-                brain.note(&text, &answer);
-                shared.change(|view| {
-                    view.chat.push(Author::Assistant, &answer);
-                    view.phase = Phase::Idle;
-                });
-                say(answer);
-                let chat = {
-                    let mut view = shared.view();
-                    if speaker.is_speaking() {
-                        view.phase = Phase::Speaking;
-                    }
-                    view.chat.clone()
-                };
-                save(&shared, &history, &chat);
-                close("done", None);
-                return;
+                if let Some(answer) = answer {
+                    brain.note(&text, &answer);
+                    shared.change(|view| {
+                        view.chat.push(Author::Assistant, &answer);
+                        view.phase = Phase::Idle;
+                    });
+                    say(answer);
+                    let chat = {
+                        let mut view = shared.view();
+                        if speaker.is_speaking() {
+                            view.phase = Phase::Speaking;
+                        }
+                        view.chat.clone()
+                    };
+                    save(&shared, &history, &chat);
+                    close("done", None);
+                    return;
+                }
+                shared.change(|view| view.by_reflex = false);
             }
             let result = brain
                 .turn(&mut link, &text, &stop, |event| match event {
@@ -782,6 +790,20 @@ impl Worker {
         (on && cfg!(windows)).then(|| reflex::understand(text, &Situation { name: &name, apps: &apps, now }))?
     }
 
+    /// The login program takes seconds to start, so it works while the user is still talking.
+    /// Whoever asks first gets the token, the others wait for it.
+    fn prepare_model(&self) {
+        let provider = self.shared.view().settings.current().cloned();
+        if let Some(provider) = provider.filter(|p| p.kind == Kind::ChatGpt && !p.model.is_empty()) {
+            let (login, client) = (self.login.clone(), self.client.clone());
+            spawn_local(async move {
+                // The request itself will tell about a problem.
+                let token = async { endpoint_of(&provider, &mut *login.lock().await).await };
+                let _ = tokio::join!(token, client.prepare(CHATGPT_API));
+            });
+        }
+    }
+
     fn start_listening(&mut self) {
         // The second press ends the phrase.
         if let Some((listening, _)) = &self.listening {
@@ -829,6 +851,7 @@ impl Worker {
         });
         self.forget_ears_later();
         self.prepare_voice();
+        self.prepare_model();
     }
 
     /// Listens to the microphone all the time, but only for the name and what follows it.
@@ -896,6 +919,7 @@ impl Worker {
             (view.error, view.can_retry, view.notice) = (None, false, None);
         });
         self.prepare_voice();
+        self.prepare_model();
     }
 
     fn prepare_voice(&self) {
@@ -1170,13 +1194,14 @@ fn save(shared: &Shared, history: &History, chat: &Chat) {
 }
 
 /// Does simple things one after another and tells about them in one answer.
+/// Nothing means that it was not as simple as it seemed, nothing was done, and the model has to look.
 async fn fulfil(
     wishes: Vec<Wish>,
     hands: &Hands,
     timers: &RefCell<CancellationToken>,
     shared: &Arc<Shared>,
     speaker: &Arc<Speaker>,
-) -> String {
+) -> Option<String> {
     let mut answers = Vec::new();
     for wish in wishes {
         let call =
@@ -1189,6 +1214,35 @@ async fn fulfil(
                     format!("Не вышло: {error}")
                 }
             };
+        // The parser cannot know what is open, so these can turn out to be about something else.
+        let about_window = match &wish {
+            Wish::Arrange { window, screen, place } => {
+                let (app, last) = target(window);
+                let answer = if place == "minimize" { "Свернул" } else { "Готово" };
+                Some(("arrange_app", json!({ "app": app, "last": last, "screen": screen, "place": place }), answer))
+            }
+            Wish::Scroll { window, notches } => {
+                let (app, last) = target(window);
+                Some(("scroll_app", json!({ "app": app, "last": last, "notches": notches }), "Листаю"))
+            }
+            Wish::Press { app, buttons, answer } => {
+                Some(("press_in_app", json!({ "app": app, "buttons": buttons }), answer.as_str()))
+            }
+            _ => None,
+        };
+        if let Some((name, arguments, answer)) = about_window {
+            let done = hands.call_for_user(name, &arguments).await;
+            if done.is_err() && answers.is_empty() {
+                return None;
+            }
+            answers.push(match done {
+                // Never "done" when nothing has changed.
+                Ok(done) if done.contains("ничего не изменилось") => "Оно уже там".into(),
+                Ok(_) => answer.into(),
+                Err(error) => format!("Не вышло: {error:#}"),
+            });
+            continue;
+        }
         answers.push(match wish {
             Wish::OpenApp(app) => call("open_app", json!({ "app": app }), format!("Открываю {app}")).await,
             Wish::CloseApp(app) => call("close_app", json!({ "app": app }), "Закрываю".into()).await,
@@ -1230,10 +1284,19 @@ async fn fulfil(
             }
             Wish::Say(answer) => answer,
             // It cannot be a part of a longer request.
-            Wish::NewChat => continue,
+            Wish::NewChat | Wish::Arrange { .. } | Wish::Scroll { .. } | Wish::Press { .. } => continue,
         });
     }
-    answers.join(". ")
+    Some(answers.join(". "))
+}
+
+/// The name of the program, if there is one, and whether it is the last window.
+fn target(window: &Target) -> (Option<&str>, bool) {
+    match window {
+        Target::Named(app) => (Some(app), false),
+        Target::Last => (None, true),
+        Target::Front => (None, false),
+    }
 }
 
 /// Works while the program does: after a restart there are no timers.
@@ -1473,7 +1536,7 @@ mod tests {
             );
             assert_eq!(lines[0]["request"], "Сколько будет 12 на 7?");
             assert_eq!(lines[2]["end"], "failed");
-            assert!(!journal().contains("84"), "answers are not written");
+            assert!(!journal().contains("Получается"), "answers are not written");
             settings.journal = false;
             engine.change_settings(settings);
             engine.send(Command::Ask("просьба без журнала".into()));

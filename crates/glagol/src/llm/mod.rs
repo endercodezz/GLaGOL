@@ -104,6 +104,7 @@ impl fmt::Display for NoTools {
 
 impl std::error::Error for NoTools {}
 
+#[derive(Clone)]
 pub struct Client {
     http: reqwest::Client,
 }
@@ -118,6 +119,14 @@ impl Client {
             .redirect(reqwest::redirect::Policy::none())
             .build()?;
         Ok(Self { http })
+    }
+
+    /// Connects in advance, so the next request does not wait for it. The key is not sent.
+    pub async fn prepare(&self, base: &str) {
+        if let Ok(reply) = self.http.get(format!("{base}/models")).timeout(Duration::from_secs(15)).send().await {
+            // The connection is used again only after everything is read.
+            let _ = reply.bytes().await;
+        }
     }
 
     /// Streams the text of one reply to `on_text` and returns the whole reply.

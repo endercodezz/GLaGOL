@@ -319,3 +319,127 @@ fn reads_and_acts_without_the_mouse() {
     }
     assert!(!is_open(), "the dialog must close");
 }
+
+/// The same way as from the words of the user, without a model.
+#[test]
+#[ignore = "opens a window"]
+fn does_what_the_user_says_with_windows() {
+    use crate::tools::windows::WindowsTools;
+    use serde_json::json;
+
+    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/src/desktop/fixture.ps1");
+    let fixture = Fixture(
+        Command::new("powershell").args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script]).spawn().unwrap(),
+    );
+    let name = format!("GLaGOL test {}", fixture.0.id());
+    let window = wait_for(&name);
+    let mut tools = WindowsTools::default();
+    let mut say = |tool: &str, arguments: serde_json::Value| {
+        let start = Instant::now();
+        // The window moves under the mouse of the user here, so only the focus is checked.
+        let done = tools.call_for_user(tool, &arguments, &mut |question| panic!("unexpected question: {question}"));
+        assert_ne!(unsafe { GetForegroundWindow() }, HWND(window as _), "the test window came to the front");
+        eprintln!("{tool}: {} ms, {done:?}", start.elapsed().as_millis());
+        done
+    };
+    let area = || {
+        let mut area = RECT::default();
+        unsafe { GetWindowRect(HWND(window as _), &mut area) }.unwrap();
+        (area.left, area.top, area.right, area.bottom)
+    };
+    let before = area();
+    // Nothing was touched yet, so "его" means nothing.
+    assert!(say("arrange_app", json!({ "last": true, "screen": "", "place": "left" })).is_err());
+    assert_eq!(area(), before);
+    say("arrange_app", json!({ "app": name, "last": false, "screen": "main", "place": "left" })).unwrap();
+    let left = area();
+    assert_ne!(left, before);
+    say("arrange_app", json!({ "last": true, "screen": "", "place": "right" })).unwrap();
+    assert!(area().0 > left.0);
+    // It is above the window that the user works in, and that window keeps the keyboard.
+    let open = super::windows();
+    let place_of = |found: &dyn Fn(&Window) -> bool| open.iter().position(found);
+    if let Some(active) = place_of(&|w| w.active) {
+        assert!(place_of(&|w| w.id == window).unwrap() < active);
+    }
+    if let Some(here) = place::monitor_of(window) {
+        let moved = say("arrange_app", json!({ "last": true, "screen": "other", "place": "same" }));
+        assert!(moved.is_err() || place::monitor_of(window) != Some(here));
+        if moved.is_ok() {
+            let there = area();
+            let back = json!({ "last": true, "screen": "", "place": "back" });
+            say("arrange_app", back.clone()).unwrap();
+            assert_eq!(place::monitor_of(window), Some(here));
+            // And there again.
+            say("arrange_app", back).unwrap();
+            assert_eq!(area(), there);
+            let same = json!({ "last": true, "screen": "", "place": "same" });
+            assert!(say("arrange_app", same).unwrap().starts_with(place::ALREADY));
+        }
+    }
+    assert!(say("arrange_app", json!({ "app": "такого окна нет", "screen": "", "place": "left" })).is_err());
+
+    say("press_in_app", json!({ "app": "powershell", "buttons": ["нажми меня", "press me"] })).unwrap();
+    assert!(say("press_in_app", json!({ "app": "powershell", "buttons": ["нет такой"] })).is_err());
+    wait_text(&mut Desktop::new().unwrap(), window, "status: pressed");
+}
+
+/// "Нажми правой кнопкой, а потом «Переслать»".
+#[test]
+#[ignore = "opens a window"]
+fn chooses_from_a_menu() {
+    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/src/desktop/fixture.ps1");
+    let fixture = Fixture(
+        Command::new("powershell").args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script]).spawn().unwrap(),
+    );
+    let window = wait_for(&format!("GLaGOL test {}", fixture.0.id()));
+    let mut desktop = Desktop::new().unwrap();
+    // The status line has no menu of its own, so it gets the menu of the form.
+    let (_, before) = desktop.shoot(window).unwrap();
+    let (width, height) = (desktop.shots[&window].width as i32, desktop.shots[&window].height as i32);
+    let edge = (width - 14, height / 2);
+    desktop.click(window, edge, "right", "сообщение", &mut |_| true).unwrap();
+    let text = wait_text(&mut desktop, window, "«Forward»");
+    assert!(text.contains("открыто меню") && text.find("«Forward»") < text.find("«Press me»"), "{text}");
+
+    let (about, picture) = desktop.shoot(window).unwrap();
+    assert!(about.contains("меню") && picture != before, "{about}");
+    let area = unsafe { desktop.known[&id(&text, "«Forward»")].element.CurrentBoundingRectangle() }.unwrap();
+    let seen = &desktop.shots[&window];
+    let scale = seen.width as f32 / (seen.area.right - seen.area.left) as f32;
+    let place = |at: i32, start: i32| ((at - start) as f32 * scale) as i32;
+    let forward =
+        (place((area.left + area.right) / 2, seen.area.left), place((area.top + area.bottom) / 2, seen.area.top));
+    desktop.click(window, forward, "left", "Forward", &mut |_| true).unwrap();
+    let text = wait_text(&mut desktop, window, "status: forwarded");
+    assert!(!text.contains("открыто меню"), "{text}");
+}
+
+/// Telegram is made with Qt, where every element says that it can be pressed, but only the mouse works.
+#[test]
+#[ignore = "opens a window, needs Python with PySide6"]
+fn forwards_a_message_like_in_telegram() {
+    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/src/desktop/fixture.py");
+    let fixture = Fixture(Command::new("python").arg(script).spawn().unwrap());
+    let title = format!("GLaGOL qt {}", fixture.0.id());
+    let window = wait_for(&title);
+    let mut desktop = Desktop::new().unwrap();
+    // A window that has just come up finishes its start and closes the menu.
+    std::thread::sleep(Duration::from_millis(700));
+    desktop.shoot(window).unwrap();
+    desktop.click(window, (60, 300), "right", "сообщение", &mut |_| true).unwrap();
+    let text = wait_text(&mut desktop, window, "«Forward»");
+    assert!(text.contains("открыто меню"), "{text}");
+    desktop.press(id(&text, "«Forward»"), &mut |_| true).unwrap();
+    wait_text(&mut desktop, window, "«Anna»");
+    // The menu fades away.
+    let start = Instant::now();
+    while !menus(HWND(window as _)).is_empty() {
+        assert!(start.elapsed() < Duration::from_secs(3), "the menu stays");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    let (_, picture) = desktop.shoot(window).unwrap();
+    desktop.click(window, red_spot(&picture), "left", "второй в списке", &mut |_| true).unwrap();
+    wait_title(HWND(window as _), &format!("{title} chosen 1"));
+}

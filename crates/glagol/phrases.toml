@@ -1,0 +1,454 @@
+# Что GLaGOL понимает сам, без модели. Кода здесь нет, только слова.
+#
+# Свои фразы можно добавить без пересборки: создай такой же файл phrases.toml
+# в папке %APPDATA%\GLaGOL и напиши в нём только новое. После этого перезапусти GLaGOL.
+#
+# Как устроен шаблон:
+#   слово        ровно это слово
+#   (набор)      любой вариант из набора в [sets]; одна опечатка в длинном слове прощается
+#   {место}      то, что меняется от просьбы к просьбе
+#   [что-то]     может быть, а может и не быть
+#
+# Места: {app} программа из «Пуска», {window} открытое окно, {site} и {engine} из списков ниже,
+#   {address} адрес сайта, {query} что искать, {text} любые слова, {time} «5 минут», {number} число,
+#   {sum} пример, {screen} {place} {direction} {amount} из [values].
+#
+# Просьба выполняется, только если понятно каждое слово. Иначе её целиком получает модель.
+
+[words]
+# Ничего не меняют в просьбе.
+fillers = """пожалуйста, плиз, пж, ну, эй, слушай, давай, ка, а, мне, мой, мою, моё, мое, мои, мы, сейчас, быстро,
+  быстренько, можешь, можете, можно, хочу, нужно, надо, просто, снова, опять, еще, же, там, тут, эту, этот, это,
+  братан, братик, бро, брат, дружище, с одного, с одного монитора, ты можешь, не мог бы ты"""
+# Человек только позвал и ждёт ответа.
+calls = "братан, братик, бро, брат, дружище, эй, слушай"
+calls_answer = "Что сделать?"
+# Стоят перед именем.
+kinds = "программу, приложение, программа, игру, игра, сайт, браузер, страницу, страничку, окно"
+its = "его, ее, их"
+# Соединяют две просьбы в одну фразу.
+joins = "и, потом, затем"
+# С этими словами речь точно не об имени окна.
+not_windows = """все, компьютер, комп, пк, свет, звук, вкладку, ноутбук, обратно, назад,
+  на, в, во, до, от, к, с, из, и, по, для, про"""
+# «Найди кошек и включи первое»: дальше поиска нужна модель.
+not_queries = "скачай, отправь, напиши, скажи, расскажи, прочитай, выбери, сравни"
+
+[sets]
+open = """открой, откройте, открыть, открывай, запусти, запустите, запустить, запускай, включи, включить, вруби, врубай,
+  зайди, перейди, загрузи, стартуй, покажи"""
+close = "закрой, закройте, закрыть, закрывай, выключи, выруби, вырубай, убей, заверши"
+play = "включи, вруби, продолжи, верни"
+stop = "останови, выключи, выруби, стоп"
+music = "музыку, видео, музыка"
+next = "следующий, следующая, следующую, другую, другой"
+previous = "предыдущий, предыдущая, предыдущую, прошлый, прошлую"
+track = "трек, песню, песня, музыку"
+loudness = "громкость, звук"
+set = "сделай, поставь, установи"
+raise = "прибавь, увеличь"
+lower = "убавь, уменьши"
+percent = "процентов, процента, процент"
+count = "сколько будет, посчитай, посчитать, вычисли, равно"
+start_timer = "поставь, заведи, включи, запусти, засеки"
+cancel = "отмени, выключи, останови, убери"
+timer = "таймер, таймеры, напоминание"
+about = "о, об, что, чтобы, про"
+google = "загугли, погугли, нагугли"
+find = "найди, поищи, ищи, найти, включи"
+in = "в, во, на"
+carry = """перенеси, перенести, вынеси, вынести, перекинь, перекинуть, перемести, переместить, передвинь, передвинуть,
+  перетащи, перетащить, закинь, закинуть, сдвинь, сдвинуть, выведи, вывести"""
+put = "поставь, поставить"
+grow = "разверни, развернуть, раскрой, раскрыть, растяни, растянуть"
+hide = "сверни, свернуть"
+above = """поверх других окон, поверх остальных окон, поверх всех окон, поверх всех, поверх других, поверх окон, поверх,
+  на передний план, на первый план, вперед, наверх"""
+back = "обратно, назад, как было, на место, туда где было"
+return = "верни, вернуть, верните"
+fully = "на весь экран, во весь экран, полностью"
+monitor = "монитор, мониторе, экран, экране, дисплей, дисплее"
+scroll = """пролистай, пролистни, пролистать, листай, листни, полистай, листать, прокрути, прокрутить, крути, скролль,
+  скролльни, проскролль, скроль, проскроль"""
+page = "страницу, страничку, страница, список"
+from = "из, от, с"
+leave = "выйди, выйти, ливни, отключись"
+call = "войса, голосового, голосового канала, голосового чата, звонка"
+
+[values.screen]
+main = "основной, основном, главный, главном"
+other = "другой, другом, второй, втором, соседний, соседнем"
+left = "левый, левом"
+right = "правый, правом"
+
+[values.place]
+full = "на весь экран, во весь экран, полностью"
+left = "слева, влево, на левую половину, на левую половину экрана"
+right = "справа, вправо, на правую половину, на правую половину экрана"
+top = "на верхнюю половину, на верхнюю половину экрана"
+bottom = "на нижнюю половину, на нижнюю половину экрана"
+center = "по центру"
+
+[values.direction]
+down = "вниз, ниже"
+up = "вверх, выше, наверх"
+
+[values.amount]
+little = "немного, немножко, чуть, чуть-чуть, слегка, чутка"
+much = "сильно, сильнее, много, побольше"
+
+# Как программу называют вслух и как она называется на самом деле.
+[nicknames]
+"telegram" = "телега, телегу, тг"
+"google chrome" = "хром, гугл хром"
+"visual studio code" = "вс код, вскод"
+"counter-strike 2" = "кс, контру"
+"discord" = "дс"
+"dota 2" = "дота, доту"
+"minecraft launcher" = "майн, майнкрафт"
+"adobe photoshop" = "фотошоп"
+"obs studio" = "обс"
+"диспетчер задач" = "диспетчер"
+"whatsapp" = "ватсап, вотсап"
+"paint" = "пейнт, паинт"
+"настройки" = "параметры, параметры windows, настройки windows"
+"microsoft edge" = "эдж"
+
+# ---------- Звук и музыка ----------
+
+[[commands]]
+do = "media"
+key = "pause"
+say = ["пауза", "[поставь] на паузу", "(stop) (music)"]
+
+[[commands]]
+do = "media"
+key = "play"
+say = ["играй", "продолжай", "продолжи", "сними с паузы", "(play) (music)"]
+
+[[commands]]
+do = "media"
+key = "next"
+say = ["дальше", "(next)", "[включи] (next) (track)", "включи (next)", "переключи (track)"]
+
+[[commands]]
+do = "media"
+key = "previous"
+say = ["(previous)", "[включи] (previous) (track)", "верни (track)"]
+
+[[commands]]
+do = "media"
+key = "mute"
+say = ["выключи звук", "включи звук", "убери звук", "верни звук", "без звука"]
+
+[[commands]]
+do = "now_playing"
+say = ["что играет", "что за (track)", "какая песня [играет]", "как называется песня", "кто поет"]
+
+[[commands]]
+do = "louder"
+percent = 10
+say = ["[сделай] громче", "[сделай] погромче", "(raise) [(loudness)]"]
+
+[[commands]]
+do = "louder"
+percent = -10
+say = ["[сделай] тише", "[сделай] потише", "(lower) [(loudness)]"]
+
+[[commands]]
+do = "volume"
+percent = 100
+say = ["(loudness) на максимум", "(loudness) на полную"]
+
+[[commands]]
+do = "volume"
+percent = 0
+say = ["(loudness) на минимум"]
+
+[[commands]]
+do = "volume"
+say = ["[(set)] (loudness) [на] {number} [(percent)]", "[(set)] {number} [(percent)] (loudness)"]
+
+# ---------- Время, счёт и разговор ----------
+
+[[commands]]
+do = "timer"
+say = [
+  "[(start_timer)] таймер [на] {time}",
+  "засеки {time}",
+  "напомни через {time} [[(about)] {text}]",
+  "через {time} [(about)] {text} напомни",
+  "через {time} напомни [[(about)] {text}]",
+]
+
+[[commands]]
+do = "cancel_timers"
+say = ["(cancel) (timer)"]
+
+[[commands]]
+do = "say"
+text = "Сейчас {time}"
+say = ["который час", "сколько времени", "сколько время", "время", "какое время", "скажи время"]
+
+[[commands]]
+do = "say"
+text = "Сегодня {date}"
+say = [
+  "дата", "какое [сегодня] число", "сегодня какое число", "какой [сегодня] день [недели]", "какая [сегодня] дата",
+]
+
+[[commands]]
+do = "count"
+say = ["[(count)] {sum}"]
+
+[[commands]]
+do = "new_chat"
+say = ["[начни] новый разговор", "новый диалог", "начни сначала", "забудь разговор", "очисти диалог"]
+
+[[commands]]
+do = "say"
+text = "Привет! Что сделать?"
+say = ["привет", "здравствуй", "здравствуйте", "добрый день", "доброе утро", "добрый вечер", "хай", "здарова"]
+
+[[commands]]
+do = "say"
+text = "Тут. Что сделать?"
+say = ["ты тут", "ты здесь", "ты меня слышишь"]
+
+[[commands]]
+do = "say"
+text = "Обращайся"
+say = ["[большое] спасибо", "спасибо большое", "благодарю", "спс", "круто спасибо"]
+
+[[commands]]
+do = "say"
+text = "Я {name}, помощник на этом компьютере"
+say = ["как тебя зовут", "ты кто", "кто ты", "как твое имя"]
+
+[[commands]]
+do = "say"
+text = """Сам, без модели: открываю и закрываю программы и сайты, двигаю и листаю окна, управляю музыкой и громкостью, \
+  считаю, ставлю таймеры, ищу в интернете. С моделью отвечаю на любые вопросы и работаю внутри программ."""
+say = ["что умеешь", "что ты умеешь", "что ты можешь", "помощь"]
+
+# ---------- Поиск, программы и сайты ----------
+
+[[commands]]
+do = "search"
+engine = "google"
+say = ["(google) {query}"]
+
+[[commands]]
+do = "search"
+say = ["(find) (in) {engine} {query}", "(find) {query} (in) {engine}"]
+
+[[commands]]
+do = "open_link"
+address = "https://www.google.com/"
+answer = "Открываю браузер"
+say = ["(open) браузер"]
+
+[[commands]]
+do = "open_app"
+say = ["(open) {app} на {screen} (monitor)", "(open) [(in)] {app}"]
+
+[[commands]]
+do = "open_link"
+say = ["(open) [(in)] {site}", "(open) [(in)] {address}"]
+
+[[commands]]
+do = "close_app"
+say = ["(close) {window}"]
+
+# ---------- Окна ----------
+
+[[commands]]
+do = "arrange"
+say = [
+  "(carry) [(back)] {window} [(back)] на {screen} [(monitor)] [{place}]",
+  "(carry) на {screen} [(monitor)] {window}",
+  "(carry) на {screen} (monitor)",
+  "(carry) {window} {place}",
+  "(put) {window} на {screen} (monitor)",
+  "(put) {window} {place}",
+]
+
+[[commands]]
+do = "arrange"
+place = "full"
+say = ["(grow) {window} [(fully)]", "(grow) (fully) {window}"]
+
+[[commands]]
+do = "arrange"
+place = "front"
+say = ["(open) {window} (above)", "(carry) {window} (above)", "(put) {window} (above)", "подними {window} [(above)]"]
+
+[[commands]]
+do = "arrange"
+place = "back"
+say = [
+  "(carry) [{window}] (back) [{window}]",
+  "(put) {window} (back)",
+  "(return) (back) [{window}]",
+  "(return) {window} [(back)]",
+]
+
+[[commands]]
+do = "arrange"
+place = "minimize"
+say = ["(hide) [{window}]"]
+
+[[commands]]
+do = "scroll"
+say = [
+  "(scroll) [(page)] [{amount}] [{direction}] [{amount}] [(page)] [(in)] [{window}]",
+  "(scroll) [(in)] {window} [{amount}] {direction} [{amount}]",
+  "(scroll) дальше",
+  "[{amount}] {direction} [(scroll) [(in)] [{window}]]",
+]
+
+# Нажать кнопку в программе. Так можно добавить любую кнопку, у которой есть имя.
+[[commands]]
+do = "press"
+app = "discord"
+buttons = "отключиться, disconnect"
+answer = "Вышел"
+say = ["(leave) (from) (call) [в дискорде]", "(leave) (from) войса дискорда", "положи трубку", "заверши звонок"]
+
+# ---------- Где искать ----------
+
+[[engines]]
+id = "youtube"
+say = "ютубе, ютьюбе, youtube, ютуб, ютьюб"
+name = "на YouTube"
+address = "https://www.youtube.com/results?search_query="
+
+[[engines]]
+id = "yandex"
+say = "яндексе, яндекс, yandex"
+name = "в Яндексе"
+address = "https://yandex.ru/search/?text="
+
+[[engines]]
+id = "google"
+say = "гугле, гугл, google, интернете, интернет, сети"
+name = "в Google"
+address = "https://www.google.com/search?q="
+
+[[engines]]
+id = "wikipedia"
+say = "википедии, вики"
+name = "в Википедии"
+address = "https://ru.wikipedia.org/w/index.php?search="
+
+# ---------- Сайты ----------
+
+[[sites]]
+say = "ютуб, ютьюб, youtube, ютюб, утуб"
+name = "YouTube"
+address = "https://www.youtube.com/"
+
+[[sites]]
+say = "гугл, google"
+name = "Google"
+address = "https://www.google.com/"
+
+[[sites]]
+say = "яндекс, yandex"
+name = "Яндекс"
+address = "https://ya.ru/"
+
+[[sites]]
+say = "вк, вконтакте, контакт, vk"
+name = "ВКонтакте"
+address = "https://vk.com/"
+
+[[sites]]
+say = "гмейл, gmail, джимейл, гугл почту, почту гугл"
+name = "Gmail"
+address = "https://mail.google.com/"
+
+[[sites]]
+say = "яндекс почту, почту яндекс"
+name = "Яндекс Почту"
+address = "https://mail.yandex.ru/"
+
+[[sites]]
+say = "гитхаб, github, гитхап"
+name = "GitHub"
+address = "https://github.com/"
+
+[[sites]]
+say = "википедию, википедия, вики, wikipedia"
+name = "Википедию"
+address = "https://ru.wikipedia.org/"
+
+[[sites]]
+say = "твич, twitch"
+name = "Twitch"
+address = "https://www.twitch.tv/"
+
+[[sites]]
+say = "рутуб, rutube"
+name = "Rutube"
+address = "https://rutube.ru/"
+
+[[sites]]
+say = "кинопоиск"
+name = "Кинопоиск"
+address = "https://www.kinopoisk.ru/"
+
+[[sites]]
+say = "хабр, habr"
+name = "Хабр"
+address = "https://habr.com/"
+
+[[sites]]
+say = "пикабу"
+name = "Пикабу"
+address = "https://pikabu.ru/"
+
+[[sites]]
+say = "реддит, reddit"
+name = "Reddit"
+address = "https://www.reddit.com/"
+
+[[sites]]
+say = "твиттер, икс, twitter, x"
+name = "X"
+address = "https://x.com/"
+
+[[sites]]
+say = "озон, ozon"
+name = "Ozon"
+address = "https://www.ozon.ru/"
+
+[[sites]]
+say = "вайлдберриз, вб, wildberries"
+name = "Wildberries"
+address = "https://www.wildberries.ru/"
+
+[[sites]]
+say = "авито, avito"
+name = "Авито"
+address = "https://www.avito.ru/"
+
+[[sites]]
+say = "переводчик, гугл переводчик"
+name = "Переводчик"
+address = "https://translate.google.com/"
+
+[[sites]]
+say = "карты, яндекс карты"
+name = "Карты"
+address = "https://yandex.ru/maps/"
+
+[[sites]]
+say = "яндекс музыку"
+name = "Яндекс Музыку"
+address = "https://music.yandex.ru/"
+
+[[sites]]
+say = "чатгпт, chatgpt, чат гпт"
+name = "ChatGPT"
+address = "https://chatgpt.com/"
