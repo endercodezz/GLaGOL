@@ -9,6 +9,7 @@ use tokio_util::sync::CancellationToken;
 use glagol::auth::{Login, SIGN_OUT_NOT_CONFIRMED};
 use glagol::brain::{Access, Brain, Event};
 use glagol::engine::{default_model, endpoint_of};
+use glagol::journal::{self, By, Journal, Record};
 use glagol::llm::{Client, Endpoint};
 use glagol::settings::{Engine, Kind, Settings, Voice};
 use glagol::storage;
@@ -198,12 +199,15 @@ fn confirm(question: &str, _: &CancellationToken) -> bool {
 }
 
 async fn say(brain: &mut Brain<Hands>, chosen: &mut Chosen, request: &str) -> Result<()> {
+    let (now, start) = (brain.tools.journal.clone(), Instant::now());
+    now.begin(chosen.settings.journal.then(|| Record::new(request, By::Typing)));
     let result = brain
         .turn(chosen, request, &CancellationToken::new(), |event| {
             match event {
                 Event::Text(text) => print!("{text}"),
                 Event::Step(step) => println!("\n[{step}]"),
-                Event::StepEnd(true) | Event::Thought { .. } => {}
+                Event::StepEnd(true) => {}
+                Event::Thought { model, took, worked } => now.thought(model, took, worked),
                 Event::StepEnd(false) => println!("[не получилось]"),
                 Event::TalkOnly => println!("[Эта модель не умеет пользоваться инструментами и будет только говорить]"),
             }
@@ -211,5 +215,10 @@ async fn say(brain: &mut Brain<Hands>, chosen: &mut Chosen, request: &str) -> Re
         })
         .await;
     println!();
+    if let Some(record) = now.end() {
+        let why = result.as_ref().err().map(journal::reason);
+        let end = if why.is_some() { "failed" } else { "done" };
+        Journal::new(&storage::data_dir()?).write(&Record { ms: journal::ms(start.elapsed()), end, why, ..record })?;
+    }
     result.map(|_| ())
 }
