@@ -7,8 +7,9 @@ use anyhow::Result;
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::ScreenToClient;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CWP_SKIPDISABLED, CWP_SKIPINVISIBLE, CWP_SKIPTRANSPARENT, ChildWindowFromPointEx, PostMessageW, WM_LBUTTONDBLCLK,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_RBUTTONUP,
+    CWP_SKIPDISABLED, CWP_SKIPINVISIBLE, CWP_SKIPTRANSPARENT, ChildWindowFromPointEx, GA_ROOT, GetAncestor,
+    PostMessageW, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDOWN,
+    WM_RBUTTONUP, WindowFromPoint,
 };
 
 const LEFT_HELD: usize = 1;
@@ -42,6 +43,11 @@ fn deepest(window: HWND, at: POINT) -> HWND {
         found = next;
     }
     found
+}
+
+/// No other window covers this place.
+pub fn is_seen(window: HWND, at: POINT) -> bool {
+    unsafe { GetAncestor(WindowFromPoint(at), GA_ROOT) == window }
 }
 
 pub fn click(window: HWND, at: POINT, button: &str) -> Result<()> {

@@ -12,7 +12,12 @@
   // The title is updated even when other windows cover the page.
   const log = text => { document.title += ` ${text}` }
   document.getElementById('spot').addEventListener('click', () => log('spot'))
-  addEventListener('scroll', () => log(scrollY > 0 ? 'down' : 'top'), { once: true })
+  let low = false
+  addEventListener('scroll', () => {
+    if (low === scrollY > 0) return
+    low = !low
+    log(low ? 'down' : 'top')
+  })
   const typed = {}
   for (const id of ['plain', 'editor']) {
     const field = document.getElementById(id)

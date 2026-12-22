@@ -4,8 +4,10 @@ use std::process::{Child, Command};
 
 use windows::Win32::Foundation::{POINT, RECT};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetCursorPos, GetWindowRect, SW_MINIMIZE, SW_SHOWMINNOACTIVE, SetForegroundWindow,
+    CreateWindowExW, DestroyWindow, GetCursorPos, GetWindowRect, SW_MINIMIZE, SW_SHOWMINNOACTIVE, SetForegroundWindow,
+    WS_EX_NOACTIVATE, WS_EX_TOPMOST, WS_POPUP,
 };
+use windows::core::w;
 
 use super::*;
 
@@ -188,6 +190,19 @@ fn types_and_sends_in_a_background_chromium_window() {
     quietly(window, || desktop.scroll(window, None, 5)).unwrap();
     sent += " down";
     wait_title(hwnd, &sent);
+    // The same behind a stranger's window, which must not get the wheel instead.
+    let cover = unsafe {
+        let style = WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+        CreateWindowExW(style, w!("Button"), w!(""), WS_POPUP, 0, 0, 900, 700, None, None, None, None).unwrap()
+    };
+    let _ = unsafe { ShowWindow(cover, SW_SHOWNOACTIVATE) };
+    quietly(window, || desktop.scroll(window, None, -40)).unwrap();
+    sent += " top";
+    wait_title(hwnd, &sent);
+    quietly(window, || desktop.scroll(window, None, 5)).unwrap();
+    sent += " down";
+    wait_title(hwnd, &sent);
+    unsafe { DestroyWindow(cover) }.unwrap();
 
     // It would come to the front from there, so only the user can open it again.
     let _ = unsafe { SetForegroundWindow(hwnd) };

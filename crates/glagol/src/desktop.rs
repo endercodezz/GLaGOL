@@ -522,27 +522,35 @@ impl Desktop {
         };
         self.pointer.go(RECT { left: at.x, top: at.y, right: at.x + 1, bottom: at.y + 1 });
         // Store programs do not listen to the wheel, but they can scroll by a command.
-        if class_name(hwnd) == "ApplicationFrameWindow" {
-            return self.scroll_by_command(hwnd, notches);
+        // Chromium gives the wheel to the window that is seen at this place, and that can be a stranger's.
+        if class_name(hwnd) == "ApplicationFrameWindow" || (keys::is_chromium(hwnd) && !mouse::is_seen(hwnd, at)) {
+            return self.scroll_by_command(hwnd, at, notches);
         }
         mouse::wheel(hwnd, at, notches)?;
         Ok("прокрутил".into())
     }
 
-    fn scroll_by_command(&self, hwnd: HWND, notches: i32) -> Result<String> {
+    /// Scrolls the innermost list or page at this place.
+    fn scroll_by_command(&self, hwnd: HWND, at: POINT, notches: i32) -> Result<String> {
         let amount = if notches > 0 { ScrollAmount_LargeIncrement } else { ScrollAmount_LargeDecrement };
-        for element in self.scan(hwnd)? {
-            let pattern = unsafe { element.GetCurrentPatternAs::<IUIAutomationScrollPattern>(UIA_ScrollPatternId) };
-            if let Ok(pattern) = pattern
-                && unsafe { pattern.CurrentVerticallyScrollable() }.is_ok_and(|can| can.as_bool())
-            {
-                for _ in 0..notches.unsigned_abs().div_ceil(5) {
-                    unsafe { pattern.Scroll(ScrollAmount_NoAmount, amount) }?;
-                }
-                return Ok("прокрутил".into());
-            }
+        let can = VARIANT::from(true);
+        let condition =
+            unsafe { self.automation.CreatePropertyCondition(UIA_IsScrollPatternAvailablePropertyId, &can) }?;
+        let found = self.scan_all(hwnd, &condition)?.into_iter().filter_map(|element| {
+            let pattern =
+                unsafe { element.GetCurrentPatternAs::<IUIAutomationScrollPattern>(UIA_ScrollPatternId) }.ok()?;
+            let scrolls = unsafe { pattern.CurrentVerticallyScrollable() }.is_ok_and(|can| can.as_bool());
+            let r = unsafe { element.CachedBoundingRectangle() }.unwrap_or_default();
+            let here = (r.left..r.right).contains(&at.x) && (r.top..r.bottom).contains(&at.y);
+            let size = i64::from(r.right - r.left) * i64::from(r.bottom - r.top);
+            scrolls.then_some((!here, size, pattern))
+        });
+        let (_, _, pattern) =
+            found.min_by_key(|(elsewhere, size, _)| (*elsewhere, *size)).context("в этом окне нечего прокручивать")?;
+        for _ in 0..notches.unsigned_abs().div_ceil(5) {
+            unsafe { pattern.Scroll(ScrollAmount_NoAmount, amount) }?;
         }
-        bail!("в этом окне нечего прокручивать")
+        Ok("прокрутил".into())
     }
 
     /// Keys pressed together, such as ctrl+t. They go to this window only.
