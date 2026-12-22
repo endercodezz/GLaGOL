@@ -182,9 +182,12 @@ fn types_and_sends_in_a_background_chromium_window() {
     quietly(window, || desktop.click(window, spot, "left", "пятно", &mut allow)).unwrap();
     sent += " spot";
     wait_title(hwnd, &sent);
+    // The window may try to come to the front, but it must not stay there.
+    std::thread::sleep(mouse::RISES);
     quietly(window, || desktop.click(window, spot, "left", "пятно", &mut allow)).unwrap();
     sent += " spot";
     wait_title(hwnd, &sent);
+    std::thread::sleep(mouse::RISES);
     assert_eq!(questions, 1, "one permission is enough for the window");
 
     quietly(window, || desktop.scroll(window, None, 5)).unwrap();
