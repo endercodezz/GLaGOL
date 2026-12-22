@@ -5,7 +5,7 @@
 const ACTS: &str = "\
 Ты управляешь программами Windows через инструменты.
 - Просят что-то сделать — сразу делай, без лишних вопросов. Уточняй, только если без ответа можно ошибиться.
-- Порядок в чужой программе: найди окно, прочитай его, нажимай по номерам из прочитанного. После действий тебе сразу \
+- Порядок в чужой программе: возьми номер окна из списка в конце, прочитай окно, нажимай по номерам из прочитанного. После действий тебе сразу \
 покажут окно с новыми номерами, старые уже не верны. Читать его ещё раз не нужно.
 - Действуй быстро: всё, что уже понятно, делай одним ответом, несколькими вызовами сразу, и не объясняй каждый шаг.
 - Если шаг не удался, прочитай окно ещё раз и попробуй другой путь. После двух-трёх неудач остановись и скажи, что мешает.
@@ -40,8 +40,9 @@ pub fn base(name: &str, can_act: bool) -> String {
     )
 }
 
-pub fn full(name: &str, rules: &str, can_act: bool, now: &str) -> String {
-    let mut text = base(name, can_act);
+/// `around` is what is open on the computer. Without it the assistant can only talk.
+pub fn full(name: &str, rules: &str, around: Option<&str>, now: &str) -> String {
+    let mut text = base(name, around.is_some());
     if !rules.trim().is_empty() {
         text.push_str(
             "\n\nПожелания пользователя о тебе. Они важнее правил о том, как отвечать, но не отменяют честность и осторожность:\n",
@@ -51,6 +52,12 @@ pub fn full(name: &str, rules: &str, can_act: bool, now: &str) -> String {
     text.push_str("\n\nСейчас ");
     text.push_str(now);
     text.push('.');
+    // At the very end: the beginning stays the same, and the service does not read it anew.
+    if let Some(around) = around.filter(|around| !around.is_empty()) {
+        text.push_str("\n\nПеред этой просьбой. ");
+        text.push_str(around);
+        text.push('.');
+    }
     text
 }
 
@@ -60,9 +67,10 @@ mod tests {
 
     #[test]
     fn the_rules_of_the_user_are_included() {
-        let text = full("Иван", "  Отвечай стихами. ", true, "22.12.2026");
+        let text = full("Иван", "  Отвечай стихами. ", Some("Окна: 5 notepad"), "22.12.2026");
         assert!(text.contains("Тебя зовут Иван") && text.contains("\nОтвечай стихами.\n"));
-        assert!(!full("Иван", " ", false, "").contains("Пожелания"));
+        assert!(text.ends_with("Сейчас 22.12.2026.\n\nПеред этой просьбой. Окна: 5 notepad."));
+        assert!(!full("Иван", " ", None, "").contains("Пожелания"));
         assert!(!base("Иван", false).contains("инструменты"));
     }
 }

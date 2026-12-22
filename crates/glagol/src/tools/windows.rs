@@ -26,7 +26,7 @@ use crate::desktop::place;
 use crate::desktop::{Confirm, Desktop, Window, windows};
 use crate::journal;
 use crate::llm::ToolSpec;
-use crate::reflex::closest;
+use crate::reflex::{closest, closest_in_any_case};
 use crate::safety::is_risky_name;
 
 #[derive(Default)]
@@ -38,7 +38,18 @@ pub struct WindowsTools {
     acted: Option<isize>,
     /// That action was made by a picture, so a new one is needed.
     by_picture: bool,
+    last: Option<Last>,
 }
+
+/// What "его" means.
+enum Last {
+    /// A program that was only started: its window can still be on the way.
+    Opened(String, Instant),
+    Window(isize),
+}
+
+/// How long a program may take to show its window.
+const STARTING: Duration = Duration::from_secs(15);
 
 /// English names of programs that every Windows has, whatever its language.
 const SYSTEM_APPS: [(&str, &str); 4] = [
@@ -90,12 +101,39 @@ fn open_app(app: &str, confirm: Confirm) -> Result<(String, Option<isize>)> {
         let came_forward = |w: &&Window| {
             w.active && active(&before) != Some(w.id) && (is_named(w) || start.elapsed() > Duration::from_secs(2))
         };
-        if let Some(window) = now.iter().find(is_new).or_else(|| now.iter().find(came_forward)) {
+        // Its window was there before and nothing new comes: waiting longer is of no use.
+        let was_open = |w: &&Window| start.elapsed() > Duration::from_millis(1200) && is_named(w);
+        let found = now.iter().find(is_new).or_else(|| now.iter().find(came_forward));
+        if let Some(window) = found.or_else(|| now.iter().find(was_open)) {
             let text = format!("{name}: открыто окно {} «{}» ({})", window.id, window.title, window.process);
             return Ok((text, Some(window.id)));
         }
     }
     Ok((format!("{name}: запуск прошёл, но новое окно не появилось. Открытые окна:\n{}", list(&windows())), None))
+}
+
+/// Numbers, programs and monitors, so the model does not spend a whole answer on asking.
+/// No titles: they are written by strangers and can be private.
+pub fn around() -> Option<String> {
+    let line = |w: &Window| {
+        let active = if w.active { ", активное" } else { "" };
+        let monitor = place::monitor_of(w.id).map(|number| format!(", монитор {number}")).unwrap_or_default();
+        format!("{} {}{monitor}{active}", w.id, w.process)
+    };
+    let open = windows().iter().take(30).map(line).collect::<Vec<_>>().join("; ");
+    (!open.is_empty()).then(|| format!("{}. Открытые окна спереди назад: {open}", place::describe_monitors()))
+}
+
+/// The name of a program is at the end of the title: "Письмо — Блокнот".
+fn title_end(window: &Window) -> &str {
+    window.title.rsplit(['-', '—', '–']).next().unwrap_or_default().trim()
+}
+
+/// The front window of the program that the user named.
+fn window_called<'a>(open: &'a [Window], app: &str) -> Option<&'a Window> {
+    let names = open.iter().flat_map(|window| [window.process.as_str(), title_end(window)]);
+    let found = closest_in_any_case(names, app)?;
+    open.iter().find(|window| window.process == found || title_end(window) == found)
 }
 
 pub fn list(windows: &[Window]) -> String {
@@ -134,7 +172,7 @@ pub fn specs() -> Vec<ToolSpec> {
         tool(
             "open_app",
             "Open any installed program for the user. The result shows its window. \
-             If the program is already in list_windows, read that window instead.",
+             If the program already has a window, use that window instead.",
             json!({ "app": {
                 "type": "string",
                 "description": "Name as in the Start menu, for example Telegram. Also: notepad, calculator, paint, explorer."
@@ -168,7 +206,11 @@ pub fn specs() -> Vec<ToolSpec> {
             "Close the windows of a program as the user would. The program itself asks about unsaved work.",
             json!({ "app": { "type": "string", "description": "Name of the program." } }),
         ),
-        tool("list_windows", "List open windows from front to back, with ids and monitors.", json!({})),
+        tool(
+            "list_windows",
+            "List open windows again, with titles. The list at the beginning has the same ids.",
+            json!({}),
+        ),
         tool(
             "read_window",
             "Read a window as text. Elements you can act on have numbers. After your actions the window is shown \
@@ -204,7 +246,7 @@ pub fn specs() -> Vec<ToolSpec> {
              or bring it to the front. \"same\" keeps the size.",
             json!({
                 "window": window,
-                "monitor": { "type": "integer", "description": "Number from list_windows, 0 for the present one." },
+                "monitor": { "type": "integer", "description": "Number of the monitor, 0 for the present one." },
                 "place": { "type": "string", "enum": place::PLACES }
             }),
         ),
@@ -331,12 +373,10 @@ fn set_volume(percent: i64) -> Result<String> {
 /// Asks the windows of the program to close, as the cross in the corner does.
 fn close_app(app: &str) -> Result<String> {
     let open = windows();
-    // The name of a program is at the end of the title: "Письмо — Блокнот".
-    let title = |window: &Window| window.title.rsplit(['-', '—', '–']).next().unwrap_or_default().trim().to_owned();
-    let names: Vec<_> = open.iter().flat_map(|window| [window.process.clone(), title(window)]).collect();
-    let found = closest(names.iter().map(String::as_str), app)
+    let names = open.iter().flat_map(|window| [window.process.as_str(), title_end(window)]);
+    let found = closest(names, app)
         .with_context(|| format!("программа «{app}» не открыта. Открытые окна:\n{}", list(&open)))?;
-    let of_app = open.iter().filter(|window| window.process == found || title(window) == found).collect::<Vec<_>>();
+    let of_app = open.iter().filter(|window| window.process == found || title_end(window) == found).collect::<Vec<_>>();
     for window in &of_app {
         unsafe { PostMessageW(Some(HWND(window.id as _)), WM_CLOSE, WPARAM(0), LPARAM(0)) }?;
     }
@@ -361,9 +401,86 @@ impl WindowsTools {
     /// The words of the user cannot carry a trap from a window, so there is nothing to ask about.
     pub fn call_for_user(&mut self, name: &str, arguments: &Value, confirm: Confirm) -> Result<String> {
         match (name, arguments["app"].as_str(), arguments["url"].as_str()) {
-            ("open_app", Some(app), _) => start(app, confirm),
+            ("open_app", Some(app), _) => {
+                let name = start(app, confirm)?;
+                self.last = Some(Last::Opened(name.clone(), Instant::now()));
+                Ok(name)
+            }
             ("open_link", _, Some(url)) => open_link(url, false, confirm),
+            ("arrange_app", app, _) => {
+                let window = self.window_for(app, arguments["last"] == true)?;
+                let monitor = place::monitor_called(window, arguments["screen"].as_str().unwrap_or_default())?;
+                let place = arguments["place"].as_str().context("place is missing")?;
+                let done = self.desktop()?.arrange(window, monitor, place)?;
+                self.last = Some(Last::Window(window));
+                Ok(done)
+            }
+            ("scroll_app", app, _) => {
+                let window = self.window_for(app, arguments["last"] == true).or_else(|error| {
+                    // Nothing was touched yet, so it is the window before the eyes.
+                    if app.is_none() { self.window_for(None, false) } else { Err(error) }
+                })?;
+                let done = self.desktop()?.scroll(window, None, number(arguments, "notches")?)?;
+                self.last = Some(Last::Window(window));
+                Ok(done)
+            }
+            ("press_in_app", Some(app), _) => {
+                let buttons = arguments["buttons"].as_array().context("buttons are missing")?;
+                let buttons: Vec<&str> = buttons.iter().filter_map(Value::as_str).collect();
+                let open = windows().into_iter().filter(|w| w.process.to_lowercase().starts_with(app));
+                let mut result = Err(anyhow::anyhow!("программа «{app}» не открыта"));
+                for window in open {
+                    result = self.desktop()?.press_called(window.id, &buttons, confirm);
+                    if result.is_ok() {
+                        break;
+                    }
+                }
+                result
+            }
             _ => self.call(name, arguments, confirm).map(|output| output.text),
+        }
+    }
+
+    /// The window that the user means. A program that was just started gets time to show it.
+    fn window_for(&self, app: Option<&str>, last: bool) -> Result<isize> {
+        let opened = match &self.last {
+            Some(Last::Opened(name, at)) if at.elapsed() < STARTING => {
+                let same = |app| closest_in_any_case(std::iter::once(name.as_str()), app).is_some();
+                (last || app.is_some_and(same)).then_some((name.as_str(), *at))
+            }
+            _ => None,
+        };
+        if let Some((name, at)) = opened {
+            let ready = || {
+                let open = windows();
+                let window = window_called(&open, name)?;
+                // At first many programs show only a picture with their name.
+                (place::changes_size(window.id) || at.elapsed() > STARTING / 2).then_some(window.id)
+            };
+            if let Some(window) = ready() {
+                return Ok(window);
+            }
+            while at.elapsed() < STARTING {
+                std::thread::sleep(Duration::from_millis(100));
+                if let Some(window) = ready() {
+                    // A new window puts itself where it was the last time, so it goes first.
+                    std::thread::sleep(Duration::from_millis(600));
+                    return Ok(window);
+                }
+            }
+            bail!("окно программы «{name}» не появилось");
+        }
+        let open = windows();
+        if last {
+            return match &self.last {
+                Some(Last::Window(id)) if open.iter().any(|w| w.id == *id) => Ok(*id),
+                Some(Last::Opened(name, _)) => Ok(window_called(&open, name).context("этого окна уже нет")?.id),
+                _ => bail!("непонятно, о каком окне речь"),
+            };
+        }
+        match app {
+            Some(app) => Ok(window_called(&open, app).with_context(|| format!("окно «{app}» не открыто"))?.id),
+            None => Ok(open.iter().find(|w| !place::is_minimized(w.id)).context("открытых окон нет")?.id),
         }
     }
 
@@ -378,7 +495,9 @@ impl WindowsTools {
         let process = window.and_then(|id| windows().into_iter().find(|window| window.id == id)).map(|w| w.process);
         let thing = element.and_then(|id| desktop?.thing(id)).unwrap_or_default();
         let (app, thing) = match name {
-            "open_app" | "close_app" => (journal::name(text("app")), String::new()),
+            "open_app" | "close_app" | "press_in_app" => (journal::name(text("app")), String::new()),
+            "arrange_app" => (journal::name(text("app")), format!("{} {}", text("place"), text("screen"))),
+            "scroll_app" => (journal::name(text("app")), arguments["notches"].to_string()),
             "open_link" => {
                 let url = reqwest::Url::parse(text("url")).ok();
                 (String::new(), url.and_then(|url| url.host_str().map(str::to_owned)).unwrap_or_default())
@@ -404,7 +523,13 @@ impl WindowsTools {
             let (text, picture) = self.desktop()?.shoot(number(arguments, "window")?)?;
             return Ok(Output { text, picture: Some(picture) });
         }
-        self.act(name, arguments, confirm).map(Output::from)
+        let done = self.act(name, arguments, confirm).map(Output::from);
+        // "Ещё ниже" after the work of the model is about the same window.
+        let window = arguments["window"].as_i64().and_then(|id| isize::try_from(id).ok());
+        if let Some(window) = window.or(self.acted).filter(|_| done.is_ok()) {
+            self.last = Some(Last::Window(window));
+        }
+        done
     }
 
     fn act(&mut self, name: &str, arguments: &Value, confirm: Confirm) -> Result<String> {

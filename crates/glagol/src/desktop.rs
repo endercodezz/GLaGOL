@@ -399,6 +399,29 @@ impl Desktop {
         }
     }
 
+    /// Presses the button with exactly this name, wherever it is in the window.
+    pub fn press_called(&mut self, window: isize, names: &[&str], confirm: Confirm) -> Result<String> {
+        let hwnd = HWND(window as _);
+        self.wake_page(hwnd);
+        let start = Instant::now();
+        loop {
+            let button = self.scan_all(hwnd, &self.anywhere)?.into_iter().find(|element| unsafe {
+                let name = element.CachedName().unwrap_or_default().display().to_string().to_lowercase();
+                element.CachedControlType().is_ok_and(|kind| kind == UIA_ButtonControlTypeId)
+                    && names.contains(&name.trim())
+            });
+            if let Some(button) = button {
+                self.describe(window, button, &mut String::new()).context("кнопка пропала")?;
+                return self.press(self.last_id, confirm);
+            }
+            // Chromium builds its tree only after the first question.
+            if start.elapsed() > Duration::from_millis(1500) {
+                bail!("такой кнопки в окне нет");
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    }
+
     /// A new dialog: the user has to allow clicks by a picture again.
     pub fn forget_trust(&mut self) {
         self.trusted.clear();

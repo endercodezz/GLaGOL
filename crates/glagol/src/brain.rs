@@ -168,17 +168,19 @@ impl<T: Tools> Brain<T> {
         }
     }
 
-    fn instructions(&self, can_act: bool) -> String {
+    fn instructions(&self, around: Option<&str>) -> String {
         let now = chrono::Local::now().format("%d.%m.%Y %H:%M").to_string();
-        crate::prompt::full(&self.name, &self.rules, can_act, &now)
+        crate::prompt::full(&self.name, &self.rules, around, &now)
     }
 
     async fn steps(&mut self, access: &mut impl Access, on_event: &mut impl FnMut(Event)) -> Result<()> {
+        // Once for the whole turn: later the tools tell what has changed.
+        let around = self.tools.around().unwrap_or_default();
         for _ in 0..MAX_STEPS {
             let to = access.endpoint().await?;
             let model = format!("{} {}", to.base, to.model);
             let specs = if self.talk_only.as_ref() == Some(&model) { &[] } else { self.tools.specs() };
-            let instructions = self.instructions(!specs.is_empty());
+            let instructions = self.instructions((!specs.is_empty()).then_some(around.as_str()));
             let request = Request { instructions: &instructions, history: &self.history, tools: specs };
             let start = Instant::now();
             let reply = self.client.respond(&to, &request, &mut |text| on_event(Event::Text(text))).await;

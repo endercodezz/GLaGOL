@@ -36,6 +36,10 @@ pub trait Tools {
     async fn call(&mut self, name: &str, arguments: &Value) -> Result<Output>;
     /// What the last actions changed on the screen. `None` if nothing was done since the last look.
     async fn look(&mut self) -> Option<Output>;
+    /// What the model should know about the computer before it starts.
+    fn around(&self) -> Option<String> {
+        None
+    }
 }
 
 /// Shows a question to the user and returns true only for a "yes". The token
@@ -165,6 +169,13 @@ impl Tools for Hands {
 
     async fn call(&mut self, name: &str, arguments: &Value) -> Result<Output> {
         self.send(name, arguments, false).await
+    }
+
+    fn around(&self) -> Option<String> {
+        #[cfg(windows)]
+        return windows::around();
+        #[cfg(not(windows))]
+        None
     }
 
     async fn look(&mut self) -> Option<Output> {

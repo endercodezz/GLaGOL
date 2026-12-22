@@ -313,3 +313,50 @@ fn reads_and_acts_without_the_mouse() {
     }
     assert!(!is_open(), "the dialog must close");
 }
+
+/// The same way as from the words of the user, without a model.
+#[test]
+#[ignore = "opens a window"]
+fn does_what_the_user_says_with_windows() {
+    use crate::tools::windows::WindowsTools;
+    use serde_json::json;
+
+    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/src/desktop/fixture.ps1");
+    let fixture = Fixture(
+        Command::new("powershell").args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script]).spawn().unwrap(),
+    );
+    let name = format!("GLaGOL test {}", fixture.0.id());
+    let window = wait_for(&name);
+    let mut tools = WindowsTools::default();
+    let mut say = |tool: &str, arguments: serde_json::Value| {
+        let start = Instant::now();
+        // The window moves under the mouse of the user here, so only the focus is checked.
+        let done = tools.call_for_user(tool, &arguments, &mut |question| panic!("unexpected question: {question}"));
+        assert_ne!(unsafe { GetForegroundWindow() }, HWND(window as _), "the test window came to the front");
+        eprintln!("{tool}: {} ms, {done:?}", start.elapsed().as_millis());
+        done
+    };
+    let area = || {
+        let mut area = RECT::default();
+        unsafe { GetWindowRect(HWND(window as _), &mut area) }.unwrap();
+        (area.left, area.top, area.right, area.bottom)
+    };
+    let before = area();
+    // Nothing was touched yet, so "его" means nothing.
+    assert!(say("arrange_app", json!({ "last": true, "screen": "", "place": "left" })).is_err());
+    assert_eq!(area(), before);
+    say("arrange_app", json!({ "app": name, "last": false, "screen": "main", "place": "left" })).unwrap();
+    let left = area();
+    assert_ne!(left, before);
+    say("arrange_app", json!({ "last": true, "screen": "", "place": "right" })).unwrap();
+    assert!(area().0 > left.0);
+    if let Some(here) = place::monitor_of(window) {
+        let moved = say("arrange_app", json!({ "last": true, "screen": "other", "place": "same" }));
+        assert!(moved.is_err() || place::monitor_of(window) != Some(here));
+    }
+    assert!(say("arrange_app", json!({ "app": "такого окна нет", "screen": "", "place": "left" })).is_err());
+
+    say("press_in_app", json!({ "app": "powershell", "buttons": ["нажми меня", "press me"] })).unwrap();
+    assert!(say("press_in_app", json!({ "app": "powershell", "buttons": ["нет такой"] })).is_err());
+    wait_text(&mut Desktop::new().unwrap(), window, "status: pressed");
+}

@@ -56,6 +56,30 @@ pub fn monitor_of(window: isize) -> Option<usize> {
     (monitors.len() > 1).then(|| number_of(&monitors, HWND(window as _)) + 1)
 }
 
+/// The number for "main", "other", "left" or "right" as seen from this window. Empty means the present one.
+pub fn monitor_called(window: isize, screen: &str) -> Result<usize> {
+    let monitors = monitors();
+    let now = number_of(&monitors, HWND(window as _));
+    let found = match screen {
+        "" => return Ok(0),
+        "main" => monitors.iter().position(|monitor| monitor.is_main),
+        "other" if monitors.len() == 2 => Some(1 - now),
+        "left" => now.checked_sub(1),
+        "right" => Some(now + 1).filter(|next| *next < monitors.len()),
+        _ => None,
+    };
+    Ok(found.context("непонятно, какой это монитор")? + 1)
+}
+
+/// Splash screens and small dialogs do not.
+pub fn changes_size(window: isize) -> bool {
+    unsafe { GetWindowLongPtrW(HWND(window as _), GWL_STYLE) as u32 & WS_THICKFRAME.0 != 0 }
+}
+
+pub fn is_minimized(window: isize) -> bool {
+    unsafe { IsIconic(HWND(window as _)) }.as_bool()
+}
+
 pub fn describe_monitors() -> String {
     let monitors = monitors();
     let line = |(index, monitor): (usize, &Monitor)| {
