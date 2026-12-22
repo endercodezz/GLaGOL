@@ -533,7 +533,7 @@ fn voice(ui: &mut Ui, view: &View, settings: &mut Settings, commands: &mut Vec<C
     if has(Part::Ears) {
         ui.label(RichText::new("Готово. Запись не покидает компьютер.").color(palette.good));
     } else {
-        ui.label("Речь распознаётся на этом компьютере, запись никуда не уходит. Модель нужно один раз скачать.");
+        ui.label("Речь распознаётся на этом компьютере, запись никуда не уходит. Модель нужно один раз скачать. Следом скачается живой голос, если он выбран.");
         download(ui, view, Part::Ears, commands);
     }
     ui.add_space(8.0);
@@ -542,7 +542,7 @@ fn voice(ui: &mut Ui, view: &View, settings: &mut Settings, commands: &mut Vec<C
     look::switch(ui, &mut voice.speak, "Произносить ответы вслух", "");
     ui.add_enabled_ui(voice.speak, |ui| {
         ui.horizontal(|ui| {
-            for (engine, name) in [(VoiceEngine::System, "Голос Windows"), (VoiceEngine::Neural, "Нейронный")]
+            for (engine, name) in [(VoiceEngine::Neural, "Живой"), (VoiceEngine::System, "Голос Windows")]
             {
                 if (cfg!(windows) || engine == VoiceEngine::Neural)
                     && look::pill(ui, name, voice.engine == engine).clicked()
@@ -567,7 +567,7 @@ fn voice(ui: &mut Ui, view: &View, settings: &mut Settings, commands: &mut Vec<C
                 });
             } else {
                 ui.label(
-                    RichText::new("Звучит живее, работает без интернета. Нужно один раз скачать.").color(palette.muted),
+                    RichText::new("Пока он не скачан, говорит голос Windows. Скачать нужно один раз, дальше работает без интернета.").color(palette.muted),
                 );
                 download(ui, view, Part::Voice, commands);
             }
@@ -576,7 +576,7 @@ fn voice(ui: &mut Ui, view: &View, settings: &mut Settings, commands: &mut Vec<C
             ui.label("Скорость");
             ui.add(Slider::new(&mut voice.speed, 0.7..=1.6).step_by(0.05).fixed_decimals(2));
         });
-        let can_speak = voice.engine == VoiceEngine::System || has(Part::Voice);
+        let can_speak = cfg!(windows) || has(Part::Voice);
         if ui.add_enabled(can_speak, egui::Button::new("Послушать")).clicked() {
             commands.push(Command::TryVoice);
         }

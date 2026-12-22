@@ -21,7 +21,7 @@ use crate::history::{Author, Chat, Entry, History};
 use crate::llm::{Client, Endpoint, Model, Protocol, clean_base};
 use crate::reflex::{self, Media, Situation, Wish};
 use crate::secrets;
-use crate::settings::{Kind, Provider, Settings};
+use crate::settings::{Engine as VoiceEngine, Kind, Provider, Settings};
 use crate::tools::Hands;
 use crate::voice::Sound;
 use crate::voice::listen::{Level, Listening, listen};
@@ -535,6 +535,7 @@ impl Worker {
             view.by_reflex = wishes.is_some();
             (view.error, view.can_retry, view.notice) = (None, false, None);
         });
+        self.prepare_voice();
         let (shared, speaker, brain) = (self.shared.clone(), self.speaker.clone(), self.brain.clone());
         let mut link = Link { shared: self.shared.clone(), login: self.login.clone() };
         let history = History::new(&self.shared.folder);
@@ -696,6 +697,14 @@ impl Worker {
             let _ = with_ears(&ears, &parts, |_| Ok(()));
         });
         self.forget_ears_later();
+        self.prepare_voice();
+    }
+
+    fn prepare_voice(&self) {
+        let voice = self.shared.view().settings.voice.clone();
+        if voice.speak {
+            self.speaker.prepare(&voice);
+        }
     }
 
     /// Recognizes what has been said so far while the user is still speaking.
@@ -877,7 +886,7 @@ impl Worker {
         self.shared.change(|view| {
             view.downloads.insert(part, Download::default());
         });
-        let (shared, parts) = (self.shared.clone(), self.parts.clone());
+        let (shared, parts, commands) = (self.shared.clone(), self.parts.clone(), self.commands.clone());
         spawn_local(async move {
             let mut shown = 0.0;
             let result = parts
@@ -889,6 +898,18 @@ impl Worker {
                 })
                 .await;
             let ready = [Part::Ears, Part::Voice].into_iter().filter(|part| parts.has(*part)).collect();
+            // Hearing is needed first. The voice comes right after it, and until then Windows speaks.
+            let voice = shared.view().settings.voice.clone();
+            if part == Part::Ears
+                && result.is_ok()
+                && voice.speak
+                && voice.engine == VoiceEngine::Neural
+                && !parts.has(Part::Voice)
+                && !shared.view().downloads.contains_key(&Part::Voice)
+                && let Some(commands) = commands.upgrade()
+            {
+                let _ = commands.send(Command::Download(Part::Voice));
+            }
             shared.change(|view| {
                 view.ready = ready;
                 match result {

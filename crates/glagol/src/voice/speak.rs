@@ -11,12 +11,18 @@ use cpal::{Stream, StreamConfig};
 
 use super::Sound;
 use super::listen::Level;
-use super::parts::Parts;
+use super::parts::{Part, Parts};
 use super::supertonic::Supertonic;
 use crate::settings::{Engine, Voice};
 
 /// The voice model takes memory, so it goes away when nobody needs it.
 const KEEP_VOICE: Duration = Duration::from_secs(180);
+
+enum Job {
+    Say(Phrase),
+    /// Load the voice, somebody will speak soon.
+    Prepare(Voice),
+}
 
 struct Phrase {
     text: String,
@@ -25,7 +31,7 @@ struct Phrase {
 }
 
 pub struct Speaker {
-    phrases: mpsc::Sender<Phrase>,
+    jobs: mpsc::Sender<Job>,
     shared: Arc<Shared>,
 }
 
@@ -56,7 +62,7 @@ impl Speaker {
         changed: impl Fn() + Send + 'static,
         failed: impl Fn(anyhow::Error) + Send + 'static,
     ) -> Self {
-        let (phrases, queue) = mpsc::channel();
+        let (jobs, queue) = mpsc::channel();
         let shared = Arc::new(Shared {
             turn: AtomicU64::new(0),
             waiting: AtomicU64::new(0),
@@ -69,13 +75,18 @@ impl Speaker {
             let synthesizer = Synthesizer::new(parts);
             Mouth { synthesizer, shared: state, player: None }.work(&queue, changed, failed);
         });
-        Self { phrases, shared }
+        Self { jobs, shared }
     }
 
     pub fn say(&self, text: String, voice: &Voice) {
         self.shared.waiting.fetch_add(1, Ordering::SeqCst);
         let turn = self.shared.turn.load(Ordering::SeqCst);
-        let _ = self.phrases.send(Phrase { text, voice: voice.clone(), turn });
+        let _ = self.jobs.send(Job::Say(Phrase { text, voice: voice.clone(), turn }));
+    }
+
+    /// The first phrase starts sooner when the model is already in memory.
+    pub fn prepare(&self, voice: &Voice) {
+        let _ = self.jobs.send(Job::Prepare(voice.clone()));
     }
 
     pub fn stop(&self) {
@@ -105,8 +116,14 @@ impl Synthesizer {
         Self { parts, loaded: None }
     }
 
-    pub fn say(&mut self, text: &str, voice: &Voice) -> Result<Sound> {
-        match voice.engine {
+    /// Loads the engine if it is not in memory yet.
+    pub fn prepare(&mut self, voice: &Voice) -> Result<()> {
+        let engine = match voice.engine {
+            // The answer must be heard at once, not after the download.
+            Engine::Neural if cfg!(windows) && !self.parts.has(Part::Voice) => Engine::System,
+            engine => engine,
+        };
+        match engine {
             #[cfg(windows)]
             Engine::System => {
                 if !matches!(self.loaded, Some(Loaded::System(_))) {
@@ -121,6 +138,11 @@ impl Synthesizer {
                 }
             }
         }
+        Ok(())
+    }
+
+    pub fn say(&mut self, text: &str, voice: &Voice) -> Result<Sound> {
+        self.prepare(voice)?;
         match self.loaded.as_mut().context("no voice")? {
             #[cfg(windows)]
             Loaded::System(system) => system.say(text, voice.speed),
@@ -136,7 +158,7 @@ struct Mouth {
 }
 
 impl Mouth {
-    fn work(mut self, queue: &mpsc::Receiver<Phrase>, changed: impl Fn(), failed: impl Fn(anyhow::Error)) {
+    fn work(mut self, queue: &mpsc::Receiver<Job>, changed: impl Fn(), failed: impl Fn(anyhow::Error)) {
         let mut used = Instant::now();
         let mut failed_turn = None;
         loop {
@@ -148,7 +170,12 @@ impl Mouth {
                 (false, false) => Duration::from_secs(u64::from(u32::MAX)),
             };
             match queue.recv_timeout(wait) {
-                Ok(phrase) => {
+                Ok(Job::Prepare(voice)) => {
+                    // If something is wrong, the phrase itself will tell.
+                    let _ = self.synthesizer.prepare(&voice);
+                    used = Instant::now();
+                }
+                Ok(Job::Say(phrase)) => {
                     if self.shared.is_current(phrase.turn) && failed_turn != Some(phrase.turn) {
                         self.shared.playing.store(true, Ordering::SeqCst);
                         if let Err(error) = self.say(&phrase) {

@@ -1,6 +1,7 @@
 //! GLaGOL in the console: the same settings and keys as in the window, but no voice.
 
 use std::io::{BufRead, IsTerminal, Write};
+use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
 use tokio_util::sync::CancellationToken;
@@ -9,9 +10,11 @@ use glagol::auth::{Login, SIGN_OUT_NOT_CONFIRMED};
 use glagol::brain::{Access, Brain, Event};
 use glagol::engine::{default_model, endpoint_of};
 use glagol::llm::{Client, Endpoint};
-use glagol::settings::{Kind, Settings};
+use glagol::settings::{Engine, Kind, Settings, Voice};
 use glagol::storage;
 use glagol::tools::Hands;
+use glagol::voice::parts::{Part, Parts};
+use glagol::voice::speak::Synthesizer;
 
 const HELP: &str = "\
 GLaGOL: сказано — сделано.
@@ -19,6 +22,7 @@ GLaGOL: сказано — сделано.
   glagol-cli                 поговорить текстом
   glagol-cli ask <просьба>   выполнить одну просьбу
   glagol-cli models          показать модели выбранного сервиса
+  glagol-cli voice           скачать распознавание речи и живой голос
   glagol-cli login           войти через ChatGPT
   glagol-cli logout          выйти из ChatGPT
   glagol-cli windows         показать открытые окна
@@ -40,6 +44,7 @@ async fn run() -> Result<()> {
         None => chat(None).await,
         Some("ask") if args.len() > 1 => chat(Some(args[1..].join(" "))).await,
         Some("models") => models().await,
+        Some("voice") => voice().await,
         Some("login") => {
             println!("Открываю браузер. Войди в ChatGPT и разреши доступ, потом вернись сюда.");
             let mut login = Login::locate()?;
@@ -123,6 +128,31 @@ async fn models() -> Result<()> {
     for model in Client::new()?.models(&endpoint).await? {
         println!("{} {}", if model.id == endpoint.model { "*" } else { " " }, model.id);
     }
+    Ok(())
+}
+
+/// Downloads what is missing and continues after a break.
+async fn voice() -> Result<()> {
+    let parts = Parts::new(&storage::data_dir()?);
+    for (part, name) in [(Part::Ears, "Распознавание речи"), (Part::Voice, "Живой голос")] {
+        let mut shown = None;
+        parts
+            .download(part, &CancellationToken::new(), |done| {
+                let percent = (done * 100.0) as u32;
+                if shown.replace(percent) != Some(percent) {
+                    print!("\r{name}: {percent} %");
+                    let _ = std::io::stdout().flush();
+                }
+            })
+            .await?;
+        println!("\r{name}: готово");
+    }
+    let voice = Voice { engine: Engine::Neural, ..Voice::default() };
+    let mut synthesizer = Synthesizer::new(parts);
+    synthesizer.prepare(&voice)?;
+    let start = Instant::now();
+    let sound = synthesizer.say("Готово, теперь я говорю живым голосом.", &voice)?;
+    println!("Проверка: {:.1} с речи за {:.1} с", sound.seconds(), start.elapsed().as_secs_f32());
     Ok(())
 }
 

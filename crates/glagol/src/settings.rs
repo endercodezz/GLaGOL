@@ -73,7 +73,7 @@ pub const PRESETS: [Preset; 5] = [
 pub enum Engine {
     /// The voice that comes with the system.
     System,
-    /// Supertonic, downloaded once.
+    /// Supertonic, downloaded once. Until then the voice of the system speaks.
     Neural,
 }
 
@@ -89,8 +89,7 @@ pub struct Voice {
 
 impl Default for Voice {
     fn default() -> Self {
-        let engine = if cfg!(windows) { Engine::System } else { Engine::Neural };
-        Self { speak: true, engine, style: "M1".into(), speed: 1.0 }
+        Self { speak: true, engine: Engine::Neural, style: "M1".into(), speed: 1.15 }
     }
 }
 
