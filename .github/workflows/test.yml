@@ -27,11 +27,12 @@ jobs:
       # The speech test downloads 700 MB of models, so it runs by hand too.
       # Real windows on the runner's desktop. Three rounds catch tests that pass only by luck.
       # The calculator from the Microsoft Store is missing here, so that test runs by hand.
+      # The test of the name needs the speech model.
       - name: Тесты с настоящими окнами
         shell: bash
         run: |
           for round in 1 2 3; do
-            cargo test --locked --lib -- --ignored --test-threads=1 --skip calculates_in_the_calculator
+            cargo test --locked --lib -- --ignored --test-threads=1 --skip calculates_in_the_calculator --skip is_called_only_by_name
           done
 
   # The assistant has no hands on these systems yet, but the code must keep building.
