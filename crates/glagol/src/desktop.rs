@@ -163,6 +163,28 @@ impl Desktop {
         Ok(text)
     }
 
+    /// Waits until the window stops changing, but not for long: a video never stops.
+    pub fn read_settled(&mut self, window: isize) -> Result<String> {
+        const PAUSE: Duration = Duration::from_millis(80);
+        let start = Instant::now();
+        std::thread::sleep(PAUSE);
+        let mut text = self.read(window)?;
+        while start.elapsed() < Duration::from_millis(900) {
+            std::thread::sleep(PAUSE);
+            let again = self.read(window)?;
+            let is_same = without_numbers(&again) == without_numbers(&text);
+            text = again;
+            if is_same {
+                break;
+            }
+        }
+        Ok(text)
+    }
+
+    pub fn window_of(&self, id: u32) -> Option<isize> {
+        self.known.get(&id).map(|known| known.window)
+    }
+
     /// Elements with this text anywhere in the window, even outside the visible part.
     pub fn find(&mut self, window: isize, wanted: &str) -> Result<String> {
         open_window(window)?;
@@ -377,7 +399,7 @@ impl Desktop {
         if key.risky {
             self.typed.remove(&window);
         }
-        Ok(format!("клавиша {} отправлена, прочитай окно, чтобы увидеть результат", key.name))
+        Ok(format!("клавиша {} отправлена", key.name))
     }
 
     pub fn set_text(&mut self, id: u32, text: &str, confirm: Confirm) -> Result<String> {
@@ -425,6 +447,11 @@ impl Desktop {
             Ok("текст отправлен в поле, но проверить его не вышло, прочитай окно".into())
         }
     }
+}
+
+/// Every reading gives new numbers to the same elements.
+fn without_numbers(text: &str) -> Vec<&str> {
+    text.lines().map(|line| line.trim_start_matches(|c: char| c.is_ascii_digit())).collect()
 }
 
 fn ask(confirm: Confirm, question: &str) -> Result<()> {

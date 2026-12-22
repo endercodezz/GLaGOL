@@ -18,6 +18,8 @@ pub trait Tools {
     fn label(&self, name: &str, arguments: &Value) -> String;
     /// Runs a tool and returns a short result for the model.
     async fn call(&mut self, name: &str, arguments: &Value) -> Result<String>;
+    /// What the last actions changed on the screen. `None` if nothing was done since the last look.
+    async fn look(&mut self) -> Option<String>;
 }
 
 /// Shows a question to the user and returns true only for a "yes". The token
@@ -34,6 +36,8 @@ enum Job {
         stop: CancellationToken,
         reply: oneshot::Sender<Result<String>>,
     },
+    #[cfg_attr(not(windows), allow(dead_code))]
+    Look(oneshot::Sender<Option<String>>),
     NewDialog,
 }
 
@@ -70,6 +74,11 @@ fn work(queue: &mpsc::Receiver<Job>, mut confirm: Confirm) {
     for job in queue {
         match job {
             Job::NewDialog => tools.new_dialog(),
+            // The user stopped the assistant: nobody waits for the answer.
+            Job::Look(reply) if reply.is_closed() => {}
+            Job::Look(reply) => {
+                let _ = reply.send(tools.look());
+            }
             Job::Call { name, arguments, by_user, stop, reply } => {
                 if !stop.is_cancelled() {
                     let mut ask = |question: &str| confirm(question, &stop) && !stop.is_cancelled();
@@ -110,6 +119,15 @@ impl Tools for Hands {
 
     async fn call(&mut self, name: &str, arguments: &Value) -> Result<String> {
         self.send(name, arguments, false).await
+    }
+
+    async fn look(&mut self) -> Option<String> {
+        if self.specs.is_empty() {
+            return None;
+        }
+        let (reply, view) = oneshot::channel();
+        self.jobs.send(Job::Look(reply)).ok()?;
+        view.await.ok()?
     }
 }
 
