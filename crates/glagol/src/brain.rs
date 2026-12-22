@@ -48,6 +48,8 @@ pub struct Brain<T> {
     history: Vec<Message>,
     /// The model that refused tools.
     talk_only: Option<String>,
+    /// The model that refused pictures.
+    blind: Option<String>,
 }
 
 impl<T: Tools> Brain<T> {
@@ -59,6 +61,7 @@ impl<T: Tools> Brain<T> {
             rules: String::new(),
             history: Vec::new(),
             talk_only: None,
+            blind: None,
         })
     }
 
@@ -125,7 +128,19 @@ impl<T: Tools> Brain<T> {
         }
     }
 
+    /// A picture is heavy, and only the newest one is true.
+    fn drop_pictures(&mut self) -> bool {
+        let mut dropped = false;
+        for message in &mut self.history {
+            if let Message::Tool { picture, .. } = message {
+                dropped |= picture.take().is_some();
+            }
+        }
+        dropped
+    }
+
     fn tidy(&mut self) {
+        self.drop_pictures();
         for message in &mut self.history {
             if let Message::Tool { output, .. } = message
                 && output.chars().count() > OLD_RESULT
@@ -161,8 +176,16 @@ impl<T: Tools> Brain<T> {
             let reply = self.client.respond(&to, &request, &mut |text| on_event(Event::Text(text))).await;
             let reply = match reply {
                 Err(error) if error.is::<NoTools>() && !specs.is_empty() => {
-                    self.talk_only = Some(model);
+                    self.talk_only = Some(model.clone());
                     on_event(Event::TalkOnly);
+                    continue;
+                }
+                // Many models see no pictures and say so in different words. One try without them shows the cause.
+                Err(_) if self.drop_pictures() => {
+                    self.blind = Some(model);
+                    if let Some(Message::Tool { output, .. }) = self.history.last_mut() {
+                        output.push_str("\nКартинку модель не принимает, действуй по тексту окон.");
+                    }
                     continue;
                 }
                 reply => reply?,
@@ -183,14 +206,22 @@ impl<T: Tools> Brain<T> {
                         }
                         Err(error) => Err(error),
                     };
-                let output = result.unwrap_or_else(|error| format!("error: {error:#}"));
-                self.history.push(Message::Tool { call: call.id, output });
+                let output = result.unwrap_or_else(|error| format!("error: {error:#}").into());
+                if output.picture.is_some() {
+                    self.drop_pictures();
+                }
+                let picture = output.picture.filter(|_| self.blind.as_ref() != Some(&model));
+                self.history.push(Message::Tool { call: call.id, output: output.text, picture });
             }
             // One look after all the actions: a question about it would cost the model a whole step.
-            if let Some(view) = self.tools.look().await
-                && let Some(Message::Tool { output, .. }) = self.history.last_mut()
-            {
-                let _ = write!(output, "\n\n{view}");
+            if let Some(view) = self.tools.look().await {
+                if view.picture.is_some() {
+                    self.drop_pictures();
+                }
+                if let Some(Message::Tool { output, picture, .. }) = self.history.last_mut() {
+                    let _ = write!(output, "\n\n{}", view.text);
+                    *picture = view.picture.filter(|_| self.blind.as_ref() != Some(&model)).or(picture.take());
+                }
             }
         }
         bail!("Слишком много шагов, остановился")
@@ -202,6 +233,7 @@ mod tests {
     use super::*;
     use crate::llm::testing::{endpoint, events, serve};
     use crate::llm::{Protocol, ToolSpec};
+    use crate::tools::Output;
     use serde_json::json;
 
     struct Fixed(Endpoint);
@@ -215,7 +247,7 @@ mod tests {
         specs: Vec<ToolSpec>,
         called: Vec<(String, Value)>,
         hangs: bool,
-        view: Option<String>,
+        view: Option<Output>,
     }
     impl Tools for FakeTools {
         fn specs(&self) -> &[ToolSpec] {
@@ -224,14 +256,14 @@ mod tests {
         fn label(&self, name: &str, _: &Value) -> String {
             name.into()
         }
-        async fn call(&mut self, name: &str, arguments: &Value) -> Result<String> {
+        async fn call(&mut self, name: &str, arguments: &Value) -> Result<Output> {
             self.called.push((name.into(), arguments.clone()));
             if self.hangs {
                 std::future::pending::<()>().await;
             }
-            Ok("done".into())
+            Ok("done".to_owned().into())
         }
-        async fn look(&mut self) -> Option<String> {
+        async fn look(&mut self) -> Option<Output> {
             self.view.take()
         }
     }
@@ -280,9 +312,22 @@ mod tests {
     async fn the_model_sees_the_result_without_asking() {
         let (base, server) = serve(vec![calls("{}"), says("Готово")]).await;
         let mut brain = brain();
-        brain.tools.view = Some("1: кнопка «Семь»".into());
+        brain.tools.view = Some("1: кнопка «Семь»".to_owned().into());
         ask(&mut brain, &base, "открой калькулятор").await.0.unwrap();
         assert_eq!(server.await.unwrap()[1].1["messages"][3]["content"], "done\n\n1: кнопка «Семь»");
+    }
+
+    #[tokio::test]
+    async fn a_model_without_eyes_goes_on_by_text() {
+        let refused = json!({"error":{"message":"image_url is not supported"}}).to_string();
+        let (base, server) = serve(vec![calls("{}"), (400, refused), says("Готово")]).await;
+        let mut brain = brain();
+        brain.tools.view = Some(Output { text: "окно".into(), picture: Some("data:image/jpeg;base64,AA".into()) });
+        assert_eq!(ask(&mut brain, &base, "посмотри").await.1, "[open_app]+Готово");
+        let seen = server.await.unwrap();
+        assert_eq!(seen[1].1["messages"][4]["content"][1]["image_url"]["url"], "data:image/jpeg;base64,AA");
+        assert!(seen[2].1["messages"].as_array().unwrap().len() == 4);
+        assert!(seen[2].1["messages"][3]["content"].as_str().unwrap().contains("не принимает"));
     }
 
     #[tokio::test]
@@ -334,7 +379,7 @@ mod tests {
     #[test]
     fn forgets_old_turns_as_a_whole() {
         let mut brain = brain();
-        let tool = |output: String| Message::Tool { call: "a".into(), output };
+        let tool = |output: String| Message::Tool { call: "a".into(), output, picture: None };
         brain.history = vec![Message::User("я".repeat(MEMORY)), tool("x".into()), Message::User("новое".into())];
         brain.tidy();
         assert_eq!(brain.history, [Message::User("новое".into())]);

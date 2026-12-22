@@ -1573,12 +1573,14 @@ name = "glagol"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "base64",
  "chrono",
  "cpal",
  "dirs",
  "eframe",
  "fastrand",
  "global-hotkey",
+ "image",
  "keyring",
  "ort",
  "raw-window-handle",
@@ -2047,6 +2049,8 @@ dependencies = [
  "num-traits",
  "png",
  "tiff",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]
