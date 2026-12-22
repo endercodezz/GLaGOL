@@ -82,8 +82,9 @@ fn keep_behind(window: HWND) {
 
 pub fn click(window: HWND, at: POINT, button: &str) -> Result<()> {
     keep_behind(window);
-    let _active = super::keys::Active::pretend(window)?;
-    let target = deepest(window, at);
+    let menu = super::menu_at(window, at);
+    let active = super::keys::Active::pretend(window)?;
+    let target = deepest(menu.unwrap_or(window), at);
     let point = inside(target, at);
     let place = pack(point.x, point.y);
     let send = |message: u32, held: usize| unsafe { PostMessageW(Some(target), message, WPARAM(held), place) };
@@ -93,6 +94,8 @@ pub fn click(window: HWND, at: POINT, button: &str) -> Result<()> {
     if button == "right" {
         send(WM_RBUTTONDOWN, RIGHT_HELD)?;
         send(WM_RBUTTONUP, 0)?;
+        // Many programs close their menus as soon as they stop being active. The next action ends this.
+        std::mem::forget(active);
         return Ok(());
     }
     send(WM_LBUTTONDOWN, LEFT_HELD)?;

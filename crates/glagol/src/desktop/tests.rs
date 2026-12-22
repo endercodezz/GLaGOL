@@ -380,3 +380,34 @@ fn does_what_the_user_says_with_windows() {
     assert!(say("press_in_app", json!({ "app": "powershell", "buttons": ["нет такой"] })).is_err());
     wait_text(&mut Desktop::new().unwrap(), window, "status: pressed");
 }
+
+/// "Нажми правой кнопкой, а потом «Переслать»".
+#[test]
+#[ignore = "opens a window"]
+fn chooses_from_a_menu() {
+    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/src/desktop/fixture.ps1");
+    let fixture = Fixture(
+        Command::new("powershell").args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script]).spawn().unwrap(),
+    );
+    let window = wait_for(&format!("GLaGOL test {}", fixture.0.id()));
+    let mut desktop = Desktop::new().unwrap();
+    // The status line has no menu of its own, so it gets the menu of the form.
+    let (_, before) = desktop.shoot(window).unwrap();
+    let (width, height) = (desktop.shots[&window].width as i32, desktop.shots[&window].height as i32);
+    let edge = (width - 14, height / 2);
+    desktop.click(window, edge, "right", "сообщение", &mut |_| true).unwrap();
+    let text = wait_text(&mut desktop, window, "«Forward»");
+    assert!(text.contains("открыто меню") && text.find("«Forward»") < text.find("«Press me»"), "{text}");
+
+    let (about, picture) = desktop.shoot(window).unwrap();
+    assert!(about.contains("меню") && picture != before, "{about}");
+    let area = unsafe { desktop.known[&id(&text, "«Forward»")].element.CurrentBoundingRectangle() }.unwrap();
+    let seen = &desktop.shots[&window];
+    let scale = seen.width as f32 / (seen.area.right - seen.area.left) as f32;
+    let place = |at: i32, start: i32| ((at - start) as f32 * scale) as i32;
+    let forward =
+        (place((area.left + area.right) / 2, seen.area.left), place((area.top + area.bottom) / 2, seen.area.top));
+    desktop.click(window, forward, "left", "Forward", &mut |_| true).unwrap();
+    let text = wait_text(&mut desktop, window, "status: forwarded");
+    assert!(!text.contains("открыто меню"), "{text}");
+}

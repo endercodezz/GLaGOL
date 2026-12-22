@@ -259,7 +259,8 @@ pub fn specs() -> Vec<ToolSpec> {
         ),
         tool(
             "click",
-            "Click a place in the last picture of the window. Prefer press when the element has a number.",
+            "Click a place in the last picture of the window. Prefer press when the element has a number. \
+             After the right button the menu is in the next picture: choose there with the left one.",
             json!({
                 "window": window,
                 "x": { "type": "integer", "description": "Pixels from the left of the picture." },

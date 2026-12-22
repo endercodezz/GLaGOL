@@ -416,6 +416,10 @@ mod tests {
         assert_eq!(ask("разверни стим"), arrange(named("стим"), "", "full"));
         assert_eq!(ask("открой его поверх других окон."), arrange(Target::Last, "", "front"));
         assert_eq!(ask("выведи дискорд на передний план"), arrange(named("дискорд"), "", "front"));
+        for text in ["перекинь Discord с одного на другой монитор.", "перекинь обратно Discord на другой монитор"]
+        {
+            assert_eq!(ask(text), arrange(named("discord"), "other", "same"), "{text}");
+        }
         for text in ["перенеси обратно окно.", "верни его обратно", "верни как было", "перенеси его назад"]
         {
             assert_eq!(ask(text), arrange(Target::Last, "", "back"), "{text}");
