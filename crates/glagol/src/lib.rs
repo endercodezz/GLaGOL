@@ -16,6 +16,8 @@ pub mod history;
 pub mod llm;
 pub mod prompt;
 pub mod reflex;
+// Most of the rules are about windows and programs, and only Windows has hands for them yet.
+#[cfg_attr(not(windows), allow(dead_code))]
 mod safety;
 pub mod secrets;
 pub mod settings;

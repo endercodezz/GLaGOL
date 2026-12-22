@@ -25,6 +25,8 @@ pub trait Tools {
 pub type Confirm = Box<dyn FnMut(&str, &CancellationToken) -> bool + Send>;
 
 enum Job {
+    // Nobody takes the jobs on other systems yet.
+    #[cfg_attr(not(windows), allow(dead_code))]
     Call {
         name: String,
         arguments: Value,
