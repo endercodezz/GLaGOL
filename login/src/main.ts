@@ -2,51 +2,39 @@
 // One command per run, one JSON line on stdout, then the process exits.
 import { isatty } from "node:tty";
 import { isAbsolute, join } from "node:path";
-import { createChatGPT, ChatGPTError } from "../third_party/openai-siwc-local/src/index.js";
 import { dpapi } from "./dpapi.js";
+import { LoginError, OPENAI } from "./oauth.js";
+import { freshToken, signIn, signOut, status, type System } from "./session.js";
+import { Store } from "./store.js";
+import { alone, openBrowser } from "./windows.js";
 
-const COMMANDS = ["login", "token", "status", "logout"] as const;
-type Command = (typeof COMMANDS)[number];
+const COMMANDS: Record<string, (system: System) => Promise<object>> = {
+  login: signIn, token: freshToken, status, logout: signOut,
+};
 
-function dataDir(): string {
+function system(): System {
+  if (process.platform !== "win32") throw new LoginError("unsupported", "Вход через ChatGPT пока работает только в Windows.");
   const base = process.env.GLAGOL_DATA_DIR ?? (process.env.APPDATA && join(process.env.APPDATA, "GLaGOL"));
-  if (!base || !isAbsolute(base)) throw new ChatGPTError("invalid_config", "The data folder could not be found.");
-  return join(base, "auth");
+  if (!base || !isAbsolute(base)) throw new LoginError("invalid_config", "Не найдена папка для данных.");
+  const folder = join(base, "auth");
+  const name = `GLaGOL-login-${Bun.hash(folder.toLowerCase()).toString(16)}`;
+  return { server: OPENAI, store: new Store(folder, dpapi), openBrowser, alone: (work) => alone(name, work) };
 }
 
-async function run(command: Command): Promise<object> {
-  // The token may only travel through the pipe to the core, never to a screen.
-  if (command === "token" && isatty(1)) throw new ChatGPTError("invalid_request", "The token command is for the GLaGOL core only.");
-  const client = createChatGPT({
-    appName: "GLaGOL", appId: "glagol", redirectPort: 0, sendHostId: true,
-    storageDir: dataDir(), credentialEncryption: dpapi,
-  });
-  switch (command) {
-    case "login": {
-      const { status, sharing } = await client.signIn();
-      return { status, sharing };
-    }
-    case "token": return client.getAccessToken();
-    case "status": {
-      const { status, sharing, error } = await client.getSession();
-      if (error) throw new ChatGPTError(error.code, error.message, error.retryable);
-      return { status, sharing };
-    }
-    case "logout": await client.disconnect(); return { status: "disconnected", sharing: false };
-  }
-}
-
-const command = process.argv[2] as Command;
+const [name = "", ...rest] = process.argv.slice(2);
 let reply: object;
 let code = 0;
 try {
-  if (!COMMANDS.includes(command) || process.argv.length !== 3) throw new ChatGPTError("invalid_request", `Use one of: ${COMMANDS.join(", ")}.`);
-  reply = { ok: true, ...(await run(command)) };
+  const command = Object.hasOwn(COMMANDS, name) && !rest.length ? COMMANDS[name] : undefined;
+  if (!command) throw new LoginError("invalid_request", `Команды: ${Object.keys(COMMANDS).join(", ")}.`);
+  // The token may only travel through the pipe to the core, never to a screen.
+  if (name === "token" && isatty(1)) throw new LoginError("invalid_request", "Токен получает только ядро GLaGOL.");
+  reply = { ok: true, ...(await command(system())) };
 } catch (error) {
   code = 1;
   // Unknown errors may contain private details, so only their kind is reported.
-  reply = error instanceof ChatGPTError
+  reply = error instanceof LoginError
     ? { ok: false, code: error.code, message: error.message }
-    : { ok: false, code: "internal", message: "Unexpected sign-in error." };
+    : { ok: false, code: "internal", message: "Неожиданная ошибка входа." };
 }
 process.stdout.write(`${JSON.stringify(reply)}\n`, () => process.exit(code));
