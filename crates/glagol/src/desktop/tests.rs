@@ -414,3 +414,32 @@ fn chooses_from_a_menu() {
     let text = wait_text(&mut desktop, window, "status: forwarded");
     assert!(!text.contains("открыто меню"), "{text}");
 }
+
+/// Telegram is made with Qt, where every element says that it can be pressed, but only the mouse works.
+#[test]
+#[ignore = "opens a window, needs Python with PySide6"]
+fn forwards_a_message_like_in_telegram() {
+    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/src/desktop/fixture.py");
+    let fixture = Fixture(Command::new("python").arg(script).spawn().unwrap());
+    let title = format!("GLaGOL qt {}", fixture.0.id());
+    let window = wait_for(&title);
+    let mut desktop = Desktop::new().unwrap();
+    // A window that has just come up finishes its start and closes the menu.
+    std::thread::sleep(Duration::from_millis(700));
+    desktop.shoot(window).unwrap();
+    desktop.click(window, (60, 300), "right", "сообщение", &mut |_| true).unwrap();
+    let text = wait_text(&mut desktop, window, "«Forward»");
+    assert!(text.contains("открыто меню"), "{text}");
+    desktop.press(id(&text, "«Forward»"), &mut |_| true).unwrap();
+    wait_text(&mut desktop, window, "«Anna»");
+    // The menu fades away.
+    let start = Instant::now();
+    while !menus(HWND(window as _)).is_empty() {
+        assert!(start.elapsed() < Duration::from_secs(3), "the menu stays");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    let (_, picture) = desktop.shoot(window).unwrap();
+    desktop.click(window, red_spot(&picture), "left", "второй в списке", &mut |_| true).unwrap();
+    wait_title(HWND(window as _), &format!("{title} chosen 1"));
+}

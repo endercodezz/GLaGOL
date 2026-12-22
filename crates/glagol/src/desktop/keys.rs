@@ -283,6 +283,10 @@ impl Active {
         if unsafe { GetForegroundWindow() } == window {
             return Ok(Self(None));
         }
+        // It was told already when the menu was opened. Qt closes the menu if it hears that again.
+        if !is_chromium(window) && !super::menus(window).is_empty() {
+            return Ok(Self(None));
+        }
         unsafe { PostMessageW(Some(window), WM_ACTIVATE, WPARAM(WA_ACTIVE as usize), LPARAM(0)) }?;
         Ok(Self(Some(window)))
     }

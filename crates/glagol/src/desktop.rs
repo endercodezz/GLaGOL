@@ -406,7 +406,8 @@ impl Desktop {
         if !unsafe { element.CurrentIsEnabled() }?.as_bool() {
             bail!("«{label}» сейчас недоступно");
         }
-        let result = activate(element).and_then(|done| if done { Ok(()) } else { click_middle(window, element) });
+        let done = if lies_about_actions(HWND(window as _), known.kind) { Ok(false) } else { activate(element) };
+        let result = done.and_then(|done| if done { Ok(()) } else { click_middle(window, element) });
         if risky {
             self.typed.remove(&window);
         }
@@ -576,7 +577,7 @@ impl Desktop {
         }
         // Chromium understands clicks, other programs often only their own commands.
         let done = match &element {
-            Some(element) if button == "left" && !keys::is_chromium(hwnd) => activate(element)?,
+            Some(element) if button == "left" && !keys::is_chromium(hwnd) && !is_qt(hwnd) => activate(element)?,
             _ => false,
         };
         if !done {
@@ -750,6 +751,19 @@ fn ask(confirm: Confirm, question: &str) -> Result<()> {
     Ok(())
 }
 
+/// Telegram, OBS and many others are made with Qt.
+fn is_qt(window: HWND) -> bool {
+    class_name(window).starts_with("Qt")
+}
+
+/// In Qt everything says that it can be pressed, even a shadow, and then nothing happens.
+/// Real buttons tell the truth. A menu item works, but its menu stays open and takes the next click.
+fn lies_about_actions(window: HWND, kind: UIA_CONTROLTYPE_ID) -> bool {
+    let honest =
+        [UIA_ButtonControlTypeId, UIA_CheckBoxControlTypeId, UIA_RadioButtonControlTypeId, UIA_TabItemControlTypeId];
+    is_qt(window) && !honest.contains(&kind)
+}
+
 /// Uses the first action the element supports. Never tries a second one after
 /// a failure: the first could have worked, and the button would be pressed twice.
 fn activate(element: &IUIAutomationElement) -> Result<bool> {
@@ -794,6 +808,12 @@ fn click_middle(window: isize, element: &IUIAutomationElement) -> Result<()> {
         bail!("этот элемент нельзя нажать");
     }
     let middle = POINT { x: (area.left + area.right) / 2, y: (area.top + area.bottom) / 2 };
+    let mut place = RECT::default();
+    unsafe { GetWindowRect(HWND(window as _), &mut place) }?;
+    let is_inside = (place.left..place.right).contains(&middle.x) && (place.top..place.bottom).contains(&middle.y);
+    if !is_inside && menu_at(HWND(window as _), middle).is_none() {
+        bail!("этого не видно в окне, сначала прокрути к нему");
+    }
     mouse::click(HWND(window as _), middle, "left")
 }
 
