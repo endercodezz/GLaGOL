@@ -412,6 +412,10 @@ impl WindowsTools {
                 let monitor = place::monitor_called(window, arguments["screen"].as_str().unwrap_or_default())?;
                 let place = arguments["place"].as_str().context("place is missing")?;
                 let done = self.desktop()?.arrange(window, monitor, place)?;
+                // Whoever moves a window wants to see it.
+                if place != "minimize" {
+                    place::raise(HWND(window as _))?;
+                }
                 self.last = Some(Last::Window(window));
                 Ok(done)
             }

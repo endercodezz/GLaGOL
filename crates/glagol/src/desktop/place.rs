@@ -7,8 +7,9 @@ use windows::Win32::Graphics::Gdi::{
     EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GWL_STYLE, GetWindowLongPtrW, GetWindowRect, IsIconic, IsZoomed, SW_MAXIMIZE, SW_SHOWMINNOACTIVE,
-    SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOZORDER, SetForegroundWindow, SetWindowPos, ShowWindow, WS_THICKFRAME,
+    GWL_EXSTYLE, GWL_STYLE, GetWindowLongPtrW, GetWindowRect, HWND_NOTOPMOST, HWND_TOPMOST, IsIconic, IsZoomed,
+    SW_MAXIMIZE, SW_SHOWMINNOACTIVE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+    SetForegroundWindow, SetWindowPos, ShowWindow, WS_EX_TOPMOST, WS_THICKFRAME,
 };
 use windows::core::BOOL;
 
@@ -128,14 +129,28 @@ pub fn arrange(window: HWND, monitor: usize, place: &str) -> Result<String> {
     if place == "full" {
         let _ = unsafe { ShowWindow(window, SW_MAXIMIZE) };
     }
-    if place == "front" && !unsafe { SetForegroundWindow(window) }.as_bool() {
-        return Ok("Windows не дала вывести окно вперёд, оно мигает на панели задач".into());
+    if place == "front" {
+        raise(window)?;
+        // Windows can refuse to give the keyboard, but the window is already seen.
+        let _ = unsafe { SetForegroundWindow(window) };
     }
     let arrived = number_of(&monitors, window);
     if arrived != target {
         bail!("окно осталось на мониторе {}", arrived + 1);
     }
     Ok(format!("готово, окно на мониторе {}", arrived + 1))
+}
+
+/// Puts the window above the others. The keyboard stays with the window that has it.
+pub fn raise(window: HWND) -> Result<()> {
+    let is_topmost = unsafe { GetWindowLongPtrW(window, GWL_EXSTYLE) } as u32 & WS_EX_TOPMOST.0 != 0;
+    // Windows ignores a plain request from the background, but not a visit to the layer above all.
+    let layers = if is_topmost { &[HWND_TOPMOST][..] } else { &[HWND_TOPMOST, HWND_NOTOPMOST] };
+    for layer in layers {
+        unsafe { SetWindowPos(window, Some(*layer), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) }
+            .context("окно не даёт себя поднять")?;
+    }
+    Ok(())
 }
 
 /// Where the window has to be. On another monitor it keeps its size, if it fits.

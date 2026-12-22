@@ -409,6 +409,8 @@ mod tests {
         assert_eq!(ask("поставь телеграм слева"), arrange(named("телеграм"), "", "left"));
         assert_eq!(ask("перенеси хром на левый монитор во весь экран"), arrange(named("хром"), "left", "full"));
         assert_eq!(ask("разверни стим"), arrange(named("стим"), "", "full"));
+        assert_eq!(ask("открой его поверх других окон."), arrange(Target::Last, "", "front"));
+        assert_eq!(ask("выведи дискорд на передний план"), arrange(named("дискорд"), "", "front"));
         assert_eq!(ask("сверни его"), arrange(Target::Last, "", "minimize"));
 
         let there = |screen| Wish::Arrange { window: Target::Last, screen: String::from(screen), place: "same".into() };

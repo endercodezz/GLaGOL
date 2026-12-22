@@ -353,6 +353,12 @@ fn does_what_the_user_says_with_windows() {
     assert_ne!(left, before);
     say("arrange_app", json!({ "last": true, "screen": "", "place": "right" })).unwrap();
     assert!(area().0 > left.0);
+    // It is above the window that the user works in, and that window keeps the keyboard.
+    let open = super::windows();
+    let place_of = |found: &dyn Fn(&Window) -> bool| open.iter().position(found);
+    if let Some(active) = place_of(&|w| w.active) {
+        assert!(place_of(&|w| w.id == window).unwrap() < active);
+    }
     if let Some(here) = place::monitor_of(window) {
         let moved = say("arrange_app", json!({ "last": true, "screen": "other", "place": "same" }));
         assert!(moved.is_err() || place::monitor_of(window) != Some(here));
