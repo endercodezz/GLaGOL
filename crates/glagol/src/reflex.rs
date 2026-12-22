@@ -163,8 +163,13 @@ fn wishes(phrases: &Phrases, command: &Command, found: Found, about: &Situation)
             _ => return None,
         },
         Do::Arrange => {
-            let window = found.window.unwrap_or(Target::Front);
-            Wish::Arrange { window, screen: found.screen, place: place(&found.place) }
+            let place = place(&found.place);
+            // "Верни обратно окно" is about the window that was moved, not about the one in front.
+            let window = match found.window {
+                Some(Target::Front) | None if place == "back" => Target::Last,
+                window => window.unwrap_or(Target::Front),
+            };
+            Wish::Arrange { window, screen: found.screen, place }
         }
         Do::Scroll => {
             let page = match found.amount.as_str() {
@@ -411,6 +416,11 @@ mod tests {
         assert_eq!(ask("разверни стим"), arrange(named("стим"), "", "full"));
         assert_eq!(ask("открой его поверх других окон."), arrange(Target::Last, "", "front"));
         assert_eq!(ask("выведи дискорд на передний план"), arrange(named("дискорд"), "", "front"));
+        for text in ["перенеси обратно окно.", "верни его обратно", "верни как было", "перенеси его назад"]
+        {
+            assert_eq!(ask(text), arrange(Target::Last, "", "back"), "{text}");
+        }
+        assert_eq!(ask("верни музыку"), Some(vec![Wish::Media(Media::Play)]));
         assert_eq!(ask("сверни его"), arrange(Target::Last, "", "minimize"));
 
         let there = |screen| Wish::Arrange { window: Target::Last, screen: String::from(screen), place: "same".into() };

@@ -306,6 +306,7 @@ struct Worker {
     shared: Arc<Shared>,
     commands: queue::WeakUnboundedSender<Command>,
     brain: Rc<AsyncMutex<Brain<Hands>>>,
+    client: Client,
     login: Rc<AsyncMutex<Option<Login>>>,
     history: History,
     speaker: Arc<Speaker>,
@@ -371,8 +372,10 @@ impl Worker {
             view.ready = ready;
             view.chats = chats;
         });
+        let brain = Brain::new(hands, &name)?;
         Ok(Self {
-            brain: Rc::new(AsyncMutex::new(Brain::new(hands, &name)?)),
+            client: brain.client(),
+            brain: Rc::new(AsyncMutex::new(brain)),
             shared,
             commands,
             login: Rc::default(),
@@ -792,10 +795,11 @@ impl Worker {
     fn prepare_model(&self) {
         let provider = self.shared.view().settings.current().cloned();
         if let Some(provider) = provider.filter(|p| p.kind == Kind::ChatGpt && !p.model.is_empty()) {
-            let login = self.login.clone();
+            let (login, client) = (self.login.clone(), self.client.clone());
             spawn_local(async move {
                 // The request itself will tell about a problem.
-                let _ = endpoint_of(&provider, &mut *login.lock().await).await;
+                let token = async { endpoint_of(&provider, &mut *login.lock().await).await };
+                let _ = tokio::join!(token, client.prepare(CHATGPT_API));
             });
         }
     }
@@ -1232,6 +1236,8 @@ async fn fulfil(
                 return None;
             }
             answers.push(match done {
+                // Never "done" when nothing has changed.
+                Ok(done) if done.contains("ничего не изменилось") => "Оно уже там".into(),
                 Ok(_) => answer.into(),
                 Err(error) => format!("Не вышло: {error:#}"),
             });

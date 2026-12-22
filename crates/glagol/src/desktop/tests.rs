@@ -362,6 +362,17 @@ fn does_what_the_user_says_with_windows() {
     if let Some(here) = place::monitor_of(window) {
         let moved = say("arrange_app", json!({ "last": true, "screen": "other", "place": "same" }));
         assert!(moved.is_err() || place::monitor_of(window) != Some(here));
+        if moved.is_ok() {
+            let there = area();
+            let back = json!({ "last": true, "screen": "", "place": "back" });
+            say("arrange_app", back.clone()).unwrap();
+            assert_eq!(place::monitor_of(window), Some(here));
+            // And there again.
+            say("arrange_app", back).unwrap();
+            assert_eq!(area(), there);
+            let same = json!({ "last": true, "screen": "", "place": "same" });
+            assert!(say("arrange_app", same).unwrap().starts_with(place::ALREADY));
+        }
     }
     assert!(say("arrange_app", json!({ "app": "такого окна нет", "screen": "", "place": "left" })).is_err());
 

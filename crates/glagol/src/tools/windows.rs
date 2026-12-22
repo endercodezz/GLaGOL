@@ -243,7 +243,8 @@ pub fn specs() -> Vec<ToolSpec> {
         tool(
             "arrange_window",
             "Move a window to another monitor, to a half of the screen, make it full, minimize it \
-             or bring it to the front. \"same\" keeps the size.",
+             or bring it to the front. \"same\" keeps the size, \"back\" returns the window \
+             where it was before the last move.",
             json!({
                 "window": window,
                 "monitor": { "type": "integer", "description": "Number of the monitor, 0 for the present one." },

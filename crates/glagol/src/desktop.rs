@@ -73,6 +73,8 @@ pub struct Desktop {
     shots: HashMap<isize, (u32, u32, RECT)>,
     /// Windows where the user allowed clicks by a picture alone.
     trusted: HashSet<isize>,
+    /// Where the windows were before the last move.
+    spots: HashMap<isize, place::Spot>,
 }
 
 impl Desktop {
@@ -115,6 +117,7 @@ impl Desktop {
                 pointer: pointer::Pointer::new(),
                 shots: HashMap::new(),
                 trusted: HashSet::new(),
+                spots: HashMap::new(),
             })
         }
     }
@@ -432,7 +435,16 @@ impl Desktop {
         if !windows().iter().any(|w| w.id == window) {
             bail!("такого окна нет, посмотри список окон заново");
         }
-        let done = place::arrange(HWND(window as _), monitor, place)?;
+        let before = place::Spot::of(HWND(window as _));
+        let done = if place == "back" {
+            let spot = *self.spots.get(&window).context("это окно я не двигал, вернуть его некуда")?;
+            spot.put_back(HWND(window as _))?
+        } else {
+            place::arrange(HWND(window as _), monitor, place)?
+        };
+        if !done.starts_with(place::ALREADY) && place != "front" {
+            self.spots.insert(window, before);
+        }
         let mut area = RECT::default();
         if unsafe { GetWindowRect(HWND(window as _), &mut area) }.is_ok() && place != "minimize" {
             self.pointer.go(RECT { bottom: area.top + 40, ..area });

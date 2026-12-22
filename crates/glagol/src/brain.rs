@@ -72,6 +72,11 @@ impl<T: Tools> Brain<T> {
         })
     }
 
+    /// The same connections, for getting ready while the user is still talking.
+    pub fn client(&self) -> Client {
+        self.client.clone()
+    }
+
     pub fn forget(&mut self) {
         self.history.clear();
     }
