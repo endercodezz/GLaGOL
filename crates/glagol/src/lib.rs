@@ -13,6 +13,7 @@ pub mod brain;
 pub mod desktop;
 pub mod engine;
 pub mod history;
+pub mod journal;
 pub mod llm;
 pub mod prompt;
 pub mod reflex;

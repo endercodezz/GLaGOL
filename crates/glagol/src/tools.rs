@@ -1,12 +1,14 @@
 //! What the assistant can do, as the model sees it.
 
 use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use serde_json::Value;
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
+use crate::journal::{self, Step};
 use crate::llm::ToolSpec;
 
 #[cfg(windows)]
@@ -40,6 +42,21 @@ pub trait Tools {
 /// is cancelled when the user stops the assistant and the answer is not needed.
 pub type Confirm = Box<dyn FnMut(&str, &CancellationToken) -> bool + Send>;
 
+/// What was done, for the model and for the journal.
+struct Done {
+    result: Result<Output>,
+    about: About,
+    /// How long the user thought about the permission.
+    asked: Duration,
+}
+
+/// The program and the kind of thing an action touches.
+#[derive(Default)]
+pub(crate) struct About {
+    pub app: String,
+    pub thing: String,
+}
+
 enum Job {
     // Nobody takes the jobs on other systems yet.
     #[cfg_attr(not(windows), allow(dead_code))]
@@ -48,7 +65,7 @@ enum Job {
         arguments: Value,
         by_user: bool,
         stop: CancellationToken,
-        reply: oneshot::Sender<Result<Output>>,
+        reply: oneshot::Sender<Done>,
     },
     #[cfg_attr(not(windows), allow(dead_code))]
     Look(oneshot::Sender<Option<Output>>),
@@ -59,6 +76,7 @@ enum Job {
 pub struct Hands {
     specs: Vec<ToolSpec>,
     jobs: mpsc::Sender<Job>,
+    pub journal: journal::Now,
 }
 
 impl Hands {
@@ -67,13 +85,13 @@ impl Hands {
         #[cfg(windows)]
         {
             std::thread::spawn(move || work(&queue, confirm));
-            Self { specs: windows::specs(), jobs }
+            Self { specs: windows::specs(), jobs, journal: Default::default() }
         }
         // Other systems have no hands yet: the assistant only talks there.
         #[cfg(not(windows))]
         {
             drop((queue, confirm));
-            Self { specs: Vec::new(), jobs }
+            Self { specs: Vec::new(), jobs, journal: Default::default() }
         }
     }
 
@@ -95,13 +113,21 @@ fn work(queue: &mpsc::Receiver<Job>, mut confirm: Confirm) {
             }
             Job::Call { name, arguments, by_user, stop, reply } => {
                 if !stop.is_cancelled() {
-                    let mut ask = |question: &str| confirm(question, &stop) && !stop.is_cancelled();
+                    let mut asked = Duration::ZERO;
+                    let mut ask = |question: &str| {
+                        let start = Instant::now();
+                        let yes = confirm(question, &stop) && !stop.is_cancelled();
+                        asked += start.elapsed();
+                        yes
+                    };
+                    // Before the action: after it the button can be gone.
+                    let about = tools.about(&name, &arguments);
                     let result = if by_user {
                         tools.call_for_user(&name, &arguments, &mut ask).map(Output::from)
                     } else {
                         tools.call(&name, &arguments, &mut ask)
                     };
-                    let _ = reply.send(result);
+                    let _ = reply.send(Done { result, about, asked });
                 }
             }
         }
@@ -145,9 +171,15 @@ impl Tools for Hands {
         if self.specs.is_empty() {
             return None;
         }
+        let start = Instant::now();
         let (reply, view) = oneshot::channel();
         self.jobs.send(Job::Look(reply)).ok()?;
-        view.await.ok()?
+        let view = view.await.ok()?;
+        if view.is_some() {
+            let ms = journal::ms(start.elapsed());
+            self.journal.step(Step { tool: "look".into(), ms, worked: true, ..Step::default() });
+        }
+        view
     }
 }
 
@@ -161,9 +193,21 @@ impl Hands {
         let stop = CancellationToken::new();
         // If the user stops the assistant, this call is dropped and cancels its job.
         let _guard = stop.clone().drop_guard();
+        let start = Instant::now();
         let (reply, answer) = oneshot::channel();
         let job = Job::Call { name: name.into(), arguments: arguments.clone(), by_user, stop, reply };
         self.jobs.send(job).ok().context("tools are not available")?;
-        answer.await.context("the tool failed")?
+        let Done { result, about, asked } = answer.await.context("the tool failed")?;
+        self.journal.step(Step {
+            tool: name.into(),
+            app: about.app,
+            about: about.thing,
+            ms: journal::ms(start.elapsed()),
+            asked_ms: journal::ms(asked),
+            worked: result.is_ok(),
+            why: result.as_ref().err().map(journal::reason),
+            ..Step::default()
+        });
+        result
     }
 }

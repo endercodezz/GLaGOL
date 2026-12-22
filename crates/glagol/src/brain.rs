@@ -1,6 +1,7 @@
 //! The loop: ask the model, run the tools it asks for, repeat until it is done.
 
 use std::fmt::Write;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use serde_json::Value;
@@ -31,6 +32,12 @@ pub enum Event<'a> {
     StepEnd(bool),
     /// The model cannot use tools and will only talk.
     TalkOnly,
+    /// The model has answered, or could not.
+    Thought {
+        model: &'a str,
+        took: Duration,
+        worked: bool,
+    },
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -173,7 +180,9 @@ impl<T: Tools> Brain<T> {
             let specs = if self.talk_only.as_ref() == Some(&model) { &[] } else { self.tools.specs() };
             let instructions = self.instructions(!specs.is_empty());
             let request = Request { instructions: &instructions, history: &self.history, tools: specs };
+            let start = Instant::now();
             let reply = self.client.respond(&to, &request, &mut |text| on_event(Event::Text(text))).await;
+            on_event(Event::Thought { model: &to.model, took: start.elapsed(), worked: reply.is_ok() });
             let reply = match reply {
                 Err(error) if error.is::<NoTools>() && !specs.is_empty() => {
                     self.talk_only = Some(model.clone());
@@ -292,6 +301,7 @@ mod tests {
                 Event::Step(step) => log += &format!("[{step}]"),
                 Event::StepEnd(worked) => log.push(if worked { '+' } else { '-' }),
                 Event::TalkOnly => log.push_str("[talk]"),
+                Event::Thought { .. } => {}
             })
             .await;
         (result, log)

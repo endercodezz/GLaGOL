@@ -100,7 +100,10 @@ impl Pages {
                 Page::Chats => self.chats(ui, &view, &mut commands),
                 Page::Models => self.models(ui, &view, &mut settings, &mut commands),
                 Page::Voice => voice(ui, &view, &mut settings, &mut commands),
-                Page::Manner => self.manner(ui, &mut settings),
+                Page::Manner => {
+                    self.manner(ui, &mut settings);
+                    self.journal(ui, &view, &mut settings, &mut commands);
+                }
                 Page::Keys => self.keys(ui, &mut settings),
             }
         });
@@ -153,6 +156,40 @@ impl Pages {
                     });
                 });
             });
+        }
+    }
+
+    fn journal(&mut self, ui: &mut Ui, view: &View, settings: &mut Settings, commands: &mut Vec<Command>) {
+        /// No dialog and no provider has such a name.
+        const ALL: &str = "the journal";
+        let palette = &look::PALETTE;
+        look::switch(
+            ui,
+            &mut settings.journal,
+            "Вести журнал просьб",
+            "Просьбы, шаги и время, чтобы понять, что ускорить. Хранится только на этом компьютере 60 дней и сам \
+             никуда не отправляется. Пароли, тексты сообщений, содержимое окон и звук туда не попадают.",
+        );
+        ui.horizontal(|ui| {
+            if self.removing.as_deref() == Some(ALL) {
+                if ui.button(RichText::new("Удалить навсегда").color(palette.alert)).clicked() {
+                    commands.push(Command::ClearJournal);
+                    self.removing = None;
+                }
+                if ui.button("Оставить").clicked() {
+                    self.removing = None;
+                }
+            } else {
+                if ui.button("Собрать журнал").clicked() {
+                    commands.push(Command::CollectJournal);
+                }
+                if ui.button("Удалить журнал").clicked() {
+                    self.removing = Some(ALL.into());
+                }
+            }
+        });
+        if let Some((text, worked)) = &view.journal {
+            ui.label(RichText::new(text).color(if *worked { palette.good } else { palette.alert }));
         }
     }
 

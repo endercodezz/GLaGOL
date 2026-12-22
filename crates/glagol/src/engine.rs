@@ -19,6 +19,7 @@ use tokio_util::sync::CancellationToken;
 use crate::auth::{Login, SIGN_OUT_NOT_CONFIRMED};
 use crate::brain::{Access, Brain, Event, Outcome};
 use crate::history::{Author, Chat, Entry, History};
+use crate::journal::{self, By, Journal, Record};
 use crate::llm::{Client, Endpoint, Model, Protocol, clean_base};
 use crate::reflex::{self, Media, Situation, Wish};
 use crate::secrets;
@@ -65,6 +66,9 @@ pub enum Command {
     Download(Part),
     StopDownload(Part),
     TryVoice,
+    /// Puts the journal into one file for the user to look through and send.
+    CollectJournal,
+    ClearJournal,
     #[doc(hidden)]
     Heard(u64, Result<Option<Sound>>),
     /// Somebody said the name.
@@ -144,6 +148,8 @@ pub struct View {
     pub by_voice: bool,
     /// Why the name is not heard.
     pub wake_problem: Option<String>,
+    /// What came out of the last wish about the journal, and whether it worked.
+    pub journal: Option<(String, bool)>,
 }
 
 struct Shared {
@@ -315,6 +321,8 @@ struct Worker {
     /// Nobody asked to speak now, so silence is not a mistake.
     listens_on: bool,
     listened_on: u8,
+    /// How the next request came and how long its words were being recognized.
+    came: (By, Option<Duration>),
     signing_in: CancellationToken,
     downloads: HashMap<Part, CancellationToken>,
     /// The names in the Start menu.
@@ -379,6 +387,7 @@ impl Worker {
             key_listens: Arc::default(),
             listens_on: false,
             listened_on: 0,
+            came: Default::default(),
             signing_in: CancellationToken::new(),
             downloads: HashMap::new(),
             apps: Arc::default(),
@@ -403,6 +412,7 @@ impl Worker {
     async fn work(mut self, mut inbox: queue::UnboundedReceiver<Command>) {
         self.read_apps();
         self.wait_for_name();
+        Journal::new(&self.shared.folder).forget_old();
         while let Some(command) = inbox.recv().await {
             if let Err(error) = self.obey(command).await {
                 self.shared.fail(&error);
@@ -460,7 +470,14 @@ impl Worker {
                         view.phase = if waiting { Phase::Thinking } else { Phase::Idle };
                         view.heard.clear();
                     });
-                    if !text.is_empty() {
+                    if text.is_empty() {
+                        // Somebody only mentioned the name, or it was misheard: worth knowing how often.
+                        if self.shared.view().settings.journal {
+                            let record = Record { end: "nobody", ..Record::new("", By::Name) };
+                            let _ = Journal::new(&self.shared.folder).write(&record);
+                        }
+                    } else {
+                        self.came = (By::Name, None);
                         self.spoken(&text);
                     }
                 }
@@ -542,6 +559,31 @@ impl Worker {
                     stop.cancel();
                 }
             }
+            Command::CollectJournal => {
+                let folder = dirs::download_dir().or_else(dirs::desktop_dir).unwrap_or(self.shared.folder.clone());
+                let result = Journal::new(&self.shared.folder).collect(&folder);
+                #[cfg(windows)]
+                if let Ok(place) = &result {
+                    use std::os::windows::process::CommandExt;
+                    let show = format!("/select,\"{}\"", place.display());
+                    let _ = std::process::Command::new("explorer").raw_arg(show).spawn();
+                }
+                self.shared.change(|view| {
+                    view.journal = Some(match result {
+                        Ok(place) => (format!("Готово: {}", place.display()), true),
+                        Err(error) => (format!("{error:#}"), false),
+                    });
+                });
+            }
+            Command::ClearJournal => {
+                let result = Journal::new(&self.shared.folder).clear();
+                self.shared.change(|view| {
+                    view.journal = Some(match result {
+                        Ok(()) => ("Журнал удалён".into(), true),
+                        Err(error) => (format!("{error:#}"), false),
+                    });
+                });
+            }
             Command::TryVoice => {
                 self.speaker.stop();
                 let (name, voice) = {
@@ -585,6 +627,8 @@ impl Worker {
         if is_stop(text) {
             return;
         }
+        let (by, hearing) = std::mem::take(&mut self.came);
+        let begun = Instant::now();
         let wishes = self.understand(text);
         self.read_apps();
         if wishes.as_deref() == Some(&[Wish::NewChat]) {
@@ -621,6 +665,17 @@ impl Worker {
                 brain.name.clone_from(&view.settings.name);
                 brain.rules.clone_from(&view.settings.rules);
             }
+            let journal = brain.tools.journal.clone();
+            journal.begin(shared.view().settings.journal.then(|| {
+                let hearing_ms = hearing.map(journal::ms);
+                Record { hearing_ms, ..Record::new(&text, by) }
+            }));
+            let close = |end: &'static str, why: Option<String>| {
+                if let Some(record) = journal.end() {
+                    let record = Record { end, why, ms: journal::ms(begun.elapsed()), ..record };
+                    write_record(record, begun, &shared, &speaker);
+                }
+            };
             let mut phrases = Phrases::default();
             let say = |phrase: String| {
                 let voice = shared.view().settings.voice.clone();
@@ -631,7 +686,7 @@ impl Worker {
             if let Some(wishes) = wishes {
                 let answer = tokio::select! {
                     biased;
-                    () = stop.cancelled() => return,
+                    () = stop.cancelled() => return close("stopped", None),
                     answer = fulfil(wishes, &brain.tools, &timers, &shared, &speaker) => answer,
                 };
                 brain.note(&text, &answer);
@@ -648,6 +703,7 @@ impl Worker {
                     view.chat.clone()
                 };
                 save(&shared, &history, &chat);
+                close("done", None);
                 return;
             }
             let result = brain
@@ -670,6 +726,7 @@ impl Worker {
                     Event::StepEnd(worked) => shared.change(|view| {
                         view.steps.extend(view.step.take().map(|text| Step { text, worked }));
                     }),
+                    Event::Thought { model, took, worked } => journal.thought(model, took, worked),
                     Event::TalkOnly => shared.change(|view| {
                         view.notice =
                             Some("Эта модель умеет только разговаривать, управлять программами она не сможет".into());
@@ -678,6 +735,11 @@ impl Worker {
                 .await;
             if matches!(result, Ok(Outcome::Done)) {
                 phrases.finish().into_iter().for_each(say);
+            }
+            match &result {
+                Ok(Outcome::Done) => close("done", None),
+                Ok(Outcome::Stopped) => close("stopped", None),
+                Err(error) => close("failed", Some(journal::reason(error))),
             }
             let is_current = !stop.is_cancelled();
             let chat = {
@@ -906,6 +968,7 @@ impl Worker {
             }
         };
         self.shared.change(|view| view.phase = Phase::Recognizing);
+        let start = Instant::now();
         let (ears, parts) = (self.ears.clone(), self.parts.clone());
         let work = move || with_ears(&ears, &parts, |ears| ears.text(sound));
         let text = tokio::task::spawn_blocking(work).await.context("Распознавание речи сломалось")?;
@@ -920,6 +983,7 @@ impl Worker {
         if text.is_empty() {
             quiet(&self.shared);
         } else {
+            self.came = (By::Key, Some(start.elapsed()));
             self.spoken(&text);
         }
         Ok(())
@@ -1076,6 +1140,24 @@ impl Worker {
             });
         });
     }
+}
+
+/// The voice starts a little later than the work ends, and the journal waits for it.
+fn write_record(mut record: Record, begun: Instant, shared: &Arc<Shared>, speaker: &Arc<Speaker>) {
+    let (shared, speaker) = (shared.clone(), speaker.clone());
+    spawn_local(async move {
+        let end = Instant::now() + Duration::from_secs(10);
+        let started = loop {
+            let started = speaker.started().filter(|started| *started >= begun);
+            if started.is_some() || !speaker.is_speaking() || Instant::now() > end {
+                break started;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        };
+        record.voice_ms = started.map(|started| journal::ms(started - begun));
+        // The journal is not worth an error: without it everything still works.
+        let _ = Journal::new(&shared.folder).write(&record);
+    });
 }
 
 fn save(shared: &Shared, history: &History, chat: &Chat) {
@@ -1375,9 +1457,29 @@ mod tests {
             until(&engine, "a new dialog", |v| v.chat.lines.is_empty()).await;
 
             settings.reflexes = false;
-            engine.change_settings(settings);
+            engine.change_settings(settings.clone());
             engine.send(Command::Ask("Сколько будет 12 на 7?".into()));
             until(&engine, "the need of a model", |v| v.error.is_some()).await;
+
+            let journal = || {
+                let days = std::fs::read_dir(folder.0.join("journal")).into_iter().flatten().flatten();
+                days.map(|day| std::fs::read_to_string(day.path()).unwrap()).collect::<String>()
+            };
+            until(&engine, "the journal", |_| journal().lines().count() == 3).await;
+            let lines: Vec<Value> = journal().lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+            assert_eq!(
+                (&lines[0]["end"], &lines[0]["model"], &lines[0]["by"]),
+                (&"done".into(), &"".into(), &"typing".into())
+            );
+            assert_eq!(lines[0]["request"], "Сколько будет 12 на 7?");
+            assert_eq!(lines[2]["end"], "failed");
+            assert!(!journal().contains("84"), "answers are not written");
+            settings.journal = false;
+            engine.change_settings(settings);
+            engine.send(Command::Ask("просьба без журнала".into()));
+            until(&engine, "the end", |v| v.phase == Phase::Idle && v.chat.lines.len() == 2 && v.error.is_some()).await;
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            assert_eq!(journal().lines().count(), 3);
         }
 
         #[tokio::test]

@@ -118,6 +118,8 @@ pub struct Settings {
     pub reflexes: bool,
     /// The microphone waits for the name, on this computer only.
     pub answers_to_name: bool,
+    /// Requests, steps and times are written on this computer, see `journal`.
+    pub journal: bool,
     pub providers: Vec<Provider>,
     /// The provider that answers now.
     pub active: String,
@@ -132,6 +134,7 @@ impl Default for Settings {
             rules: String::new(),
             reflexes: true,
             answers_to_name: true,
+            journal: true,
             providers: Vec::new(),
             active: String::new(),
             voice: Voice::default(),

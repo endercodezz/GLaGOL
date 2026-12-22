@@ -20,10 +20,11 @@ use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, SW_SHOWNORMAL, WM_CLOSE};
 use windows::core::{HSTRING, PCWSTR, w};
 
-use super::Output;
+use super::{About, Output};
 use crate::apps;
 use crate::desktop::place;
 use crate::desktop::{Confirm, Desktop, Window, windows};
+use crate::journal;
 use crate::llm::ToolSpec;
 use crate::reflex::closest;
 use crate::safety::is_risky_name;
@@ -364,6 +365,36 @@ impl WindowsTools {
             ("open_link", _, Some(url)) => open_link(url, false, confirm),
             _ => self.call(name, arguments, confirm).map(|output| output.text),
         }
+    }
+
+    /// For the journal: texts that are typed, looked for or read are only counted.
+    pub(super) fn about(&self, name: &str, arguments: &Value) -> About {
+        let text = |key: &str| arguments[key].as_str().unwrap_or_default();
+        let length = |key: &str| format!("{} симв.", text(key).chars().count());
+        let element = arguments["element"].as_u64().and_then(|id| u32::try_from(id).ok());
+        let desktop = self.desktop.as_ref();
+        let window = arguments["window"].as_i64().and_then(|id| isize::try_from(id).ok());
+        let window = window.or_else(|| desktop?.window_of(element?));
+        let process = window.and_then(|id| windows().into_iter().find(|window| window.id == id)).map(|w| w.process);
+        let thing = element.and_then(|id| desktop?.thing(id)).unwrap_or_default();
+        let (app, thing) = match name {
+            "open_app" | "close_app" => (journal::name(text("app")), String::new()),
+            "open_link" => {
+                let url = reqwest::Url::parse(text("url")).ok();
+                (String::new(), url.and_then(|url| url.host_str().map(str::to_owned)).unwrap_or_default())
+            }
+            "media" => (String::new(), text("action").into()),
+            "set_volume" => (String::new(), format!("{} %", arguments["percent"])),
+            "find_in_window" => (String::new(), length("text")),
+            "set_text" => (String::new(), format!("{thing}, {}", length("text"))),
+            "press_key" => (String::new(), format!("{thing}, {}", journal::name(text("key")))),
+            "shortcut" => (String::new(), journal::name(text("keys"))),
+            "arrange_window" => (String::new(), format!("{}, монитор {}", text("place"), arguments["monitor"])),
+            "click" => (String::new(), format!("{} {}×{}", text("button"), arguments["x"], arguments["y"])),
+            "scroll" => (String::new(), arguments["notches"].to_string()),
+            _ => (String::new(), thing),
+        };
+        About { app: if app.is_empty() { process.unwrap_or_default() } else { app }, thing }
     }
 
     pub fn call(&mut self, name: &str, arguments: &Value, confirm: Confirm) -> Result<Output> {

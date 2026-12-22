@@ -201,6 +201,19 @@ impl Desktop {
         self.known.get(&id).map(|known| known.window)
     }
 
+    /// What it is, for the journal. Rows, links and fields can carry names of people
+    /// and messages, so only names of buttons and the like are told.
+    pub fn thing(&self, id: u32) -> Option<String> {
+        let known = self.known.get(&id)?;
+        let kind = kind_name(known.kind);
+        if known.secret || !["кнопка", "галочка", "переключатель", "пункт меню", "ползунок"].contains(&kind)
+        {
+            return Some(kind.into());
+        }
+        let name = unsafe { known.element.CachedName() }.unwrap_or_default().display().to_string();
+        Some(format!("{kind} {}", crate::journal::name(&name)))
+    }
+
     /// Elements with this text anywhere in the window, even outside the visible part.
     pub fn find(&mut self, window: isize, wanted: &str) -> Result<String> {
         open_window(window)?;
