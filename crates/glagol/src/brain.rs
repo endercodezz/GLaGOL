@@ -1,5 +1,7 @@
 //! The loop: ask the model, run the tools it asks for, repeat until it is done.
 
+use std::fmt::Write;
+
 use anyhow::{Context, Result, bail};
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
@@ -184,6 +186,12 @@ impl<T: Tools> Brain<T> {
                 let output = result.unwrap_or_else(|error| format!("error: {error:#}"));
                 self.history.push(Message::Tool { call: call.id, output });
             }
+            // One look after all the actions: a question about it would cost the model a whole step.
+            if let Some(view) = self.tools.look().await
+                && let Some(Message::Tool { output, .. }) = self.history.last_mut()
+            {
+                let _ = write!(output, "\n\n{view}");
+            }
         }
         bail!("Слишком много шагов, остановился")
     }
@@ -207,6 +215,7 @@ mod tests {
         specs: Vec<ToolSpec>,
         called: Vec<(String, Value)>,
         hangs: bool,
+        view: Option<String>,
     }
     impl Tools for FakeTools {
         fn specs(&self) -> &[ToolSpec] {
@@ -222,11 +231,14 @@ mod tests {
             }
             Ok("done".into())
         }
+        async fn look(&mut self) -> Option<String> {
+            self.view.take()
+        }
     }
 
     fn brain() -> Brain<FakeTools> {
         let specs = vec![ToolSpec { name: "open_app", description: "", parameters: json!({"type":"object"}) }];
-        Brain::new(FakeTools { specs, called: Vec::new(), hangs: false }, "Говорун").unwrap()
+        Brain::new(FakeTools { specs, called: Vec::new(), hangs: false, view: None }, "Говорун").unwrap()
     }
 
     fn says(text: &str) -> (u16, String) {
@@ -262,6 +274,15 @@ mod tests {
         assert_eq!(brain.tools.called, [("open_app".to_string(), json!({"app": "notepad"}))]);
         let sent = &server.await.unwrap()[1].1["messages"];
         assert_eq!(sent[3], json!({"role":"tool","tool_call_id":"c1","content":"done"}));
+    }
+
+    #[tokio::test]
+    async fn the_model_sees_the_result_without_asking() {
+        let (base, server) = serve(vec![calls("{}"), says("Готово")]).await;
+        let mut brain = brain();
+        brain.tools.view = Some("1: кнопка «Семь»".into());
+        ask(&mut brain, &base, "открой калькулятор").await.0.unwrap();
+        assert_eq!(server.await.unwrap()[1].1["messages"][3]["content"], "done\n\n1: кнопка «Семь»");
     }
 
     #[tokio::test]

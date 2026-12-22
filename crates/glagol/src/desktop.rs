@@ -2,6 +2,7 @@
 //! Nothing here moves the mouse, uses the keyboard or changes the active window.
 
 mod keys;
+mod pointer;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write;
@@ -62,6 +63,7 @@ pub struct Desktop {
     warmed_up: HashSet<isize>,
     /// What the assistant typed into each window and has not sent yet.
     typed: HashMap<isize, String>,
+    pointer: pointer::Pointer,
 }
 
 impl Desktop {
@@ -99,6 +101,7 @@ impl Desktop {
                 last_id: 0,
                 warmed_up: HashSet::new(),
                 typed: HashMap::new(),
+                pointer: pointer::Pointer::new(),
             })
         }
     }
@@ -161,6 +164,28 @@ impl Desktop {
             text.push_str("Окно ничего о себе не рассказывает: в нём нет доступных подписей.\n");
         }
         Ok(text)
+    }
+
+    /// Waits until the window stops changing, but not for long: a video never stops.
+    pub fn read_settled(&mut self, window: isize) -> Result<String> {
+        const PAUSE: Duration = Duration::from_millis(80);
+        let start = Instant::now();
+        std::thread::sleep(PAUSE);
+        let mut text = self.read(window)?;
+        while start.elapsed() < Duration::from_millis(900) {
+            std::thread::sleep(PAUSE);
+            let again = self.read(window)?;
+            let is_same = without_numbers(&again) == without_numbers(&text);
+            text = again;
+            if is_same {
+                break;
+            }
+        }
+        Ok(text)
+    }
+
+    pub fn window_of(&self, id: u32) -> Option<isize> {
+        self.known.get(&id).map(|known| known.window)
     }
 
     /// Elements with this text anywhere in the window, even outside the visible part.
@@ -300,6 +325,13 @@ impl Desktop {
         self.known.get(&id).context("элемента с таким номером нет, прочитай окно заново")
     }
 
+    /// Shows the user where the action is, also while they read a question about it.
+    fn point(&self, element: &IUIAutomationElement) {
+        if let Ok(area) = unsafe { element.CurrentBoundingRectangle() } {
+            self.pointer.go(area);
+        }
+    }
+
     pub fn press(&mut self, id: u32, confirm: Confirm) -> Result<String> {
         let known = self.known(id)?;
         let element = &known.element;
@@ -313,6 +345,7 @@ impl Desktop {
             // Opening a file in Explorer can start a program.
             || (is_item && process.eq_ignore_ascii_case("explorer"));
         let label = clean(&name, NAME_LIMIT);
+        self.point(element);
         if risky {
             let mut question = format!("Нажать «{label}» в окне «{}»?", window_label(known));
             if let Some(text) = self.typed.get(&window) {
@@ -358,6 +391,7 @@ impl Desktop {
         if is_terminal(&process, &class_name(HWND(window as _))) {
             bail!("в терминале клавиши нажимает сам пользователь");
         }
+        self.point(element);
         if key.risky || is_settings_app(&process) {
             let content =
                 || if is_editable(known.kind) { field_text(element, DOCUMENT_LIMIT as i32) } else { Ok(String::new()) };
@@ -377,7 +411,7 @@ impl Desktop {
         if key.risky {
             self.typed.remove(&window);
         }
-        Ok(format!("клавиша {} отправлена, прочитай окно, чтобы увидеть результат", key.name))
+        Ok(format!("клавиша {} отправлена", key.name))
     }
 
     pub fn set_text(&mut self, id: u32, text: &str, confirm: Confirm) -> Result<String> {
@@ -393,6 +427,7 @@ impl Desktop {
         if unsafe { value.CurrentIsReadOnly() }?.as_bool() {
             bail!("поле только для чтения");
         }
+        self.point(element);
         let old = field_text(element, FIELD_LIMIT as i32);
         if is_settings_app(&process) || !old.as_ref().is_ok_and(|old| old.trim().is_empty()) {
             let question = format!(
@@ -425,6 +460,11 @@ impl Desktop {
             Ok("текст отправлен в поле, но проверить его не вышло, прочитай окно".into())
         }
     }
+}
+
+/// Every reading gives new numbers to the same elements.
+fn without_numbers(text: &str) -> Vec<&str> {
+    text.lines().map(|line| line.trim_start_matches(|c: char| c.is_ascii_digit())).collect()
 }
 
 fn ask(confirm: Confirm, question: &str) -> Result<()> {

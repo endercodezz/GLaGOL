@@ -31,6 +31,8 @@ pub struct WindowsTools {
     desktop: Option<Desktop>,
     /// The model has read a window in this dialog, so its next wishes can come from there.
     has_read: bool,
+    /// The window of the last action. The model has not seen what changed there.
+    acted: Option<isize>,
 }
 
 /// English names of programs that every Windows has, whatever its language.
@@ -65,7 +67,7 @@ fn start(app: &str, confirm: Confirm) -> Result<String> {
 }
 
 /// Starts a program and waits for its window, so the model can read it at once.
-fn open_app(app: &str, confirm: Confirm) -> Result<String> {
+fn open_app(app: &str, confirm: Confirm) -> Result<(String, Option<isize>)> {
     let active = |list: &[Window]| list.iter().find(|w| w.active).map(|w| w.id);
     let before = windows();
     let name = start(app, confirm)?;
@@ -74,13 +76,21 @@ fn open_app(app: &str, confirm: Confirm) -> Result<String> {
         std::thread::sleep(Duration::from_millis(100));
         let now = windows();
         let is_new = |w: &&Window| before.iter().all(|old| old.id != w.id);
-        // A program that was already open only comes to the front.
-        let came_forward = |w: &&Window| w.active && active(&before) != Some(w.id);
+        // A program that was already open only comes to the front. Another window can get there too,
+        // for example when something closes, so a stranger has to stay in front for a while.
+        let is_named = |w: &Window| {
+            let name = name.to_lowercase();
+            w.title.to_lowercase().contains(&name) || w.process.to_lowercase().contains(&name)
+        };
+        let came_forward = |w: &&Window| {
+            w.active && active(&before) != Some(w.id) && (is_named(w) || start.elapsed() > Duration::from_secs(2))
+        };
         if let Some(window) = now.iter().find(is_new).or_else(|| now.iter().find(came_forward)) {
-            return Ok(format!("{name}: открыто окно {} «{}» ({})", window.id, window.title, window.process));
+            let text = format!("{name}: открыто окно {} «{}» ({})", window.id, window.title, window.process);
+            return Ok((text, Some(window.id)));
         }
     }
-    Ok(format!("{name}: запуск прошёл, но новое окно не появилось. Открытые окна:\n{}", list(&windows())))
+    Ok((format!("{name}: запуск прошёл, но новое окно не появилось. Открытые окна:\n{}", list(&windows())), None))
 }
 
 pub fn list(windows: &[Window]) -> String {
@@ -117,7 +127,7 @@ pub fn specs() -> Vec<ToolSpec> {
     vec![
         tool(
             "open_app",
-            "Open any installed program for the user and get its window id. \
+            "Open any installed program for the user. The result shows its window. \
              If the program is already in list_windows, read that window instead.",
             json!({ "app": {
                 "type": "string",
@@ -155,8 +165,8 @@ pub fn specs() -> Vec<ToolSpec> {
         tool("list_windows", "List open windows from front to back, with ids.", json!({})),
         tool(
             "read_window",
-            "Read a window as text. Elements you can act on have numbers. Read again to see what changed; \
-             old numbers of that window stop working.",
+            "Read a window as text. Elements you can act on have numbers. After your actions the window is shown \
+             by itself with new numbers, so read it again only if it was still loading.",
             json!({ "window": window }),
         ),
         tool(
@@ -168,7 +178,7 @@ pub fn specs() -> Vec<ToolSpec> {
         tool(
             "press",
             "Press a button, link, menu item, checkbox or list row by its number. \
-             Several presses in a row can be sent together; they run in order.",
+             Send all presses you already know together, in one answer; they run in order and it is much faster.",
             json!({ "element": element }),
         ),
         tool(
@@ -303,7 +313,11 @@ impl WindowsTools {
     pub fn call(&mut self, name: &str, arguments: &Value, confirm: Confirm) -> Result<String> {
         let text = |key: &str| arguments[key].as_str().with_context(|| format!("{key} is missing"));
         match name {
-            "open_app" => open_app(text("app")?, confirm),
+            "open_app" => {
+                let (opened, window) = open_app(text("app")?, confirm)?;
+                self.acted = window;
+                Ok(opened)
+            }
             "open_link" => open_link(text("url")?, self.has_read, confirm),
             "media" => media(text("action")?, arguments["times"].as_i64().unwrap_or(1)),
             "set_volume" => set_volume(number(arguments, "percent")?),
@@ -315,16 +329,37 @@ impl WindowsTools {
             }
             "read_window" => {
                 self.has_read = true;
+                self.acted = None;
                 self.desktop()?.read(number(arguments, "window")?)
             }
             "find_in_window" => {
                 self.has_read = true;
                 self.desktop()?.find(number(arguments, "window")?, text("text")?)
             }
-            "press" => self.desktop()?.press(number(arguments, "element")?, confirm),
-            "press_key" => self.desktop()?.press_key(number(arguments, "element")?, text("key")?, confirm),
-            "set_text" => self.desktop()?.set_text(number(arguments, "element")?, text("text")?, confirm),
+            "press" | "press_key" | "set_text" => {
+                let element = number(arguments, "element")?;
+                let desktop = self.desktop()?;
+                let window = desktop.window_of(element);
+                let done = match name {
+                    "press" => desktop.press(element, confirm),
+                    "press_key" => desktop.press_key(element, text("key")?, confirm),
+                    _ => desktop.set_text(element, text("text")?, confirm),
+                }?;
+                self.acted = window;
+                Ok(done)
+            }
             _ => bail!("unknown tool"),
+        }
+    }
+
+    /// The window of the last action as it is now. Numbers from before stop working.
+    pub fn look(&mut self) -> Option<String> {
+        let window = self.acted.take()?;
+        self.has_read = true;
+        match self.desktop().ok()?.read_settled(window) {
+            Ok(text) => Some(format!("Окно после действия, номера новые:\n{text}")),
+            // The button could close it or open another one.
+            Err(_) => Some(format!("Это окно больше не прочитать. Открытые окна:\n{}", list(&windows()))),
         }
     }
 }
@@ -392,11 +427,12 @@ mod tests {
                 line.unwrap_or_else(|| panic!("no {names:?} in\n{text}")).split(':').next().unwrap().parse().unwrap();
             call("press", json!({ "element": element }));
         }
-        let text = call("read_window", json!({ "window": window }));
+        let text = tools.look().unwrap();
         assert!(text.contains("84"), "{text}");
+        assert!(tools.look().is_none());
         let close = text.lines().find(|line| line.contains("«Закрыть") || line.contains("«Close"));
         if let Some(element) = close.and_then(|line| line.split(':').next()?.parse::<u32>().ok()) {
-            call("press", json!({ "element": element }));
+            tools.call("press", &json!({ "element": element }), &mut |_| true).unwrap();
         }
     }
 }

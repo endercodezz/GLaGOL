@@ -60,6 +60,8 @@ fn body(to: &Endpoint, request: &Request) -> Value {
         "instructions": request.instructions,
         "input": input,
         "tools": tools,
+        // The assistant works by small steps, and long thinking before each of them is slow.
+        "reasoning": { "effort": "low" },
         // Nothing is stored on the server, so reasoning travels with the history.
         "include": ["reasoning.encrypted_content"],
         "store": false,
@@ -131,6 +133,7 @@ mod tests {
         let (head, sent) = &server.await.unwrap()[0];
         assert!(head.contains("authorization: bearer test-key"));
         assert_eq!(sent["store"], false);
+        assert_eq!(sent["reasoning"]["effort"], "low");
         assert_eq!(sent["tools"][0]["strict"], true);
 
         let history = [Message::Assistant(reply)];
