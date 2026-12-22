@@ -2,6 +2,7 @@
 //! Nothing here moves the mouse, uses the keyboard or changes the active window.
 
 mod keys;
+mod pointer;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write;
@@ -62,6 +63,7 @@ pub struct Desktop {
     warmed_up: HashSet<isize>,
     /// What the assistant typed into each window and has not sent yet.
     typed: HashMap<isize, String>,
+    pointer: pointer::Pointer,
 }
 
 impl Desktop {
@@ -99,6 +101,7 @@ impl Desktop {
                 last_id: 0,
                 warmed_up: HashSet::new(),
                 typed: HashMap::new(),
+                pointer: pointer::Pointer::new(),
             })
         }
     }
@@ -300,6 +303,13 @@ impl Desktop {
         self.known.get(&id).context("элемента с таким номером нет, прочитай окно заново")
     }
 
+    /// Shows the user where the action is, also while they read a question about it.
+    fn point(&self, element: &IUIAutomationElement) {
+        if let Ok(area) = unsafe { element.CurrentBoundingRectangle() } {
+            self.pointer.go(area);
+        }
+    }
+
     pub fn press(&mut self, id: u32, confirm: Confirm) -> Result<String> {
         let known = self.known(id)?;
         let element = &known.element;
@@ -313,6 +323,7 @@ impl Desktop {
             // Opening a file in Explorer can start a program.
             || (is_item && process.eq_ignore_ascii_case("explorer"));
         let label = clean(&name, NAME_LIMIT);
+        self.point(element);
         if risky {
             let mut question = format!("Нажать «{label}» в окне «{}»?", window_label(known));
             if let Some(text) = self.typed.get(&window) {
@@ -358,6 +369,7 @@ impl Desktop {
         if is_terminal(&process, &class_name(HWND(window as _))) {
             bail!("в терминале клавиши нажимает сам пользователь");
         }
+        self.point(element);
         if key.risky || is_settings_app(&process) {
             let content =
                 || if is_editable(known.kind) { field_text(element, DOCUMENT_LIMIT as i32) } else { Ok(String::new()) };
@@ -393,6 +405,7 @@ impl Desktop {
         if unsafe { value.CurrentIsReadOnly() }?.as_bool() {
             bail!("поле только для чтения");
         }
+        self.point(element);
         let old = field_text(element, FIELD_LIMIT as i32);
         if is_settings_app(&process) || !old.as_ref().is_ok_and(|old| old.trim().is_empty()) {
             let question = format!(
