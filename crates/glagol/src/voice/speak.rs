@@ -44,6 +44,8 @@ struct Shared {
     level: Level,
     /// What is being said now.
     said: Mutex<String>,
+    /// When the first sound of the answer was ready.
+    started: Mutex<Option<Instant>>,
 }
 
 impl Shared {
@@ -72,6 +74,7 @@ impl Speaker {
             buffer: Mutex::default(),
             level,
             said: Mutex::default(),
+            started: Mutex::default(),
         });
         let state = shared.clone();
         std::thread::spawn(move || {
@@ -86,6 +89,7 @@ impl Speaker {
             let mut said = self.shared.said.lock().unwrap_or_else(PoisonError::into_inner);
             if !self.is_speaking() {
                 said.clear();
+                *self.shared.started.lock().unwrap_or_else(PoisonError::into_inner) = None;
             }
             said.push_str(&text);
             said.push(' ');
@@ -108,6 +112,10 @@ impl Speaker {
     /// The microphone hears the speakers too, so its own words must not call the assistant.
     pub fn is_saying(&self, what: impl Fn(&str) -> bool) -> bool {
         self.is_speaking() && what(&self.shared.said.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    pub fn started(&self) -> Option<Instant> {
+        *self.shared.started.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     pub fn is_speaking(&self) -> bool {
@@ -234,6 +242,7 @@ impl Mouth {
         let sound = sound.resampled(rate);
         let mut buffer = self.shared.buffer();
         if self.shared.is_current(phrase.turn) {
+            self.shared.started.lock().unwrap_or_else(PoisonError::into_inner).get_or_insert_with(Instant::now);
             buffer.extend(sound.samples);
             // A short breath between phrases.
             buffer.extend(std::iter::repeat_n(0.0, rate as usize / 8));

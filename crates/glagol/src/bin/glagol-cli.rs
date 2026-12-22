@@ -203,7 +203,7 @@ async fn say(brain: &mut Brain<Hands>, chosen: &mut Chosen, request: &str) -> Re
             match event {
                 Event::Text(text) => print!("{text}"),
                 Event::Step(step) => println!("\n[{step}]"),
-                Event::StepEnd(true) => {}
+                Event::StepEnd(true) | Event::Thought { .. } => {}
                 Event::StepEnd(false) => println!("[не получилось]"),
                 Event::TalkOnly => println!("[Эта модель не умеет пользоваться инструментами и будет только говорить]"),
             }
