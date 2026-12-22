@@ -186,8 +186,8 @@ pub enum Mood {
     Speaking,
 }
 
-/// The assistant itself. `size` is 1 when it has fully appeared, `gaze` is where it looks.
-pub fn sphere(painter: &Painter, center: Pos2, mood: Mood, loudness: f32, gaze: Vec2, size: f32, time: f64) {
+/// The assistant itself. `size` is 1 when it has fully appeared, `eyes` is how far they are turned, in parts of the radius.
+pub fn sphere(painter: &Painter, center: Pos2, mood: Mood, loudness: f32, eyes: Vec2, size: f32, time: f64) {
     let radius = RADIUS * size;
     if radius < 1.0 {
         return;
@@ -245,16 +245,11 @@ pub fn sphere(painter: &Painter, center: Pos2, mood: Mood, loudness: f32, gaze: 
         }
         return;
     }
-    let shift = if mood == Mood::Thinking {
-        vec2((time * 2.4).cos() * 0.16, -0.08 + (time * 2.4).sin() * 0.1)
-    } else {
-        gaze * 0.18
-    };
     let blink = (time % 4.6 - 4.4).max(0.0) / 0.2;
     let open = 1.0 - (blink * PI).sin();
     let height = if mood == Mood::Speaking { 0.46 + loudness * 0.4 } else { 0.66 };
     for x in [-0.32, 0.32] {
-        bar(x, height * open, shift);
+        bar(x, height * open, eyes);
     }
 }
 

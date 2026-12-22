@@ -11,6 +11,7 @@ use eframe::egui::{
 };
 use global_hotkey::GlobalHotKeyEvent;
 
+use super::gaze::Gaze;
 use super::hotkeys::{Action, Keyboard};
 use super::look::{self, Icon, Mood, PALETTE, icon_button, main_button, pill, round_button};
 use super::pages::{Page, Pages};
@@ -54,6 +55,7 @@ pub struct Window {
     /// The user called by voice from another program, so the window can leave.
     can_leave: bool,
     last_busy: Instant,
+    gaze: Gaze,
 }
 
 impl Window {
@@ -114,6 +116,7 @@ impl Window {
             wants_focus: true,
             can_leave: false,
             last_busy: Instant::now(),
+            gaze: Gaze::new(ctx),
         })
     }
 
@@ -228,15 +231,12 @@ impl Window {
             self.engine.send(Command::ToggleTalk);
         }
         touch.on_hover_cursor(egui::CursorIcon::PointingHand);
-        let gaze = ui.input(|input| input.pointer.latest_pos()).map_or(vec2(0.0, 0.0), |at| {
-            let way = at - place.center();
-            way / way.length().max(120.0)
-        });
         // It jumps out a little larger than it is and settles.
         let age = (self.appeared.elapsed().as_secs_f32() / 0.38).min(1.0) - 1.0;
         let size = 1.0 + age * age * (2.7 * age + 1.7);
         let time = ui.input(|input| input.time);
-        look::sphere(ui.painter(), place.center(), mood, self.engine.loudness(), gaze, size, time);
+        let eyes = self.gaze.shift(ui, place.center(), mood, time);
+        look::sphere(ui.painter(), place.center(), mood, self.engine.loudness(), eyes, size, time);
         self.parts.push((place, look::SPHERE / 2.0));
     }
 
@@ -598,6 +598,7 @@ impl eframe::App for Window {
         } else if self.starts_hidden {
             ctx.request_repaint();
         }
+        self.gaze.set_visible(self.visible);
         if self.visible {
             self.place(ctx);
         }
