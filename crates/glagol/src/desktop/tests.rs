@@ -4,8 +4,10 @@ use std::process::{Child, Command};
 
 use windows::Win32::Foundation::{POINT, RECT};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetCursorPos, GetWindowRect, SW_MINIMIZE, SW_SHOWMINNOACTIVE, SetForegroundWindow,
+    CreateWindowExW, DestroyWindow, GetCursorPos, GetWindowRect, SW_MINIMIZE, SW_SHOWMINNOACTIVE, SetForegroundWindow,
+    WS_EX_NOACTIVATE, WS_EX_TOPMOST, WS_POPUP,
 };
+use windows::core::w;
 
 use super::*;
 
@@ -53,10 +55,33 @@ fn quietly<T>(window: isize, action: impl FnOnce() -> T) -> T {
     result
 }
 
+/// The middle of the red part of a picture.
+fn red_spot(url: &str) -> (i32, i32) {
+    use base64::Engine;
+    let jpeg = base64::engine::general_purpose::STANDARD.decode(url.split(',').nth(1).unwrap()).unwrap();
+    let picture = image::load_from_memory(&jpeg).unwrap().to_rgb8();
+    let red: Vec<_> = picture
+        .enumerate_pixels()
+        .filter(|(_, _, p)| p[0] > 200 && p[1] < 60 && p[2] < 60)
+        .map(|(x, y, _)| (x as i32, y as i32))
+        .collect();
+    assert!(red.len() > 500, "no red spot in the picture, {} pixels", red.len());
+    let count = red.len() as i32;
+    (red.iter().map(|p| p.0).sum::<i32>() / count, red.iter().map(|p| p.1).sum::<i32>() / count)
+}
+
 fn until(what: &str, done: impl Fn() -> bool) {
     let start = Instant::now();
     while !done() {
         assert!(start.elapsed() < Duration::from_secs(5), "waited too long: {what}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn wait_title(window: HWND, wanted: &str) {
+    let start = Instant::now();
+    while title(window) != wanted {
+        assert!(start.elapsed() < Duration::from_secs(5), "wanted {wanted}\ngot    {}", title(window));
         std::thread::sleep(Duration::from_millis(20));
     }
 }
@@ -127,17 +152,57 @@ fn types_and_sends_in_a_background_chromium_window() {
         quietly(window, || desktop.press_key(element, "enter", &mut |_| true)).unwrap();
         quietly(window, || desktop.press_key(element, "left", &mut never)).unwrap();
         sent += &format!(" {name}-sent(Привет, мир 🙂) {name}:ArrowLeft");
-        until(&sent, || title(hwnd) == sent);
+        wait_title(hwnd, &sent);
 
         // Replacing and clearing must work like for a person.
         quietly(window, || desktop.set_text(element, "второй", &mut |_| true)).unwrap();
         quietly(window, || desktop.press_key(element, "enter", &mut |_| true)).unwrap();
         sent += &format!(" {name}-sent(второй)");
-        until(&sent, || title(hwnd) == sent);
+        wait_title(hwnd, &sent);
         assert_eq!(quietly(window, || desktop.set_text(element, "", &mut |_| true)).unwrap(), "текст введён");
         sent += &format!(" {name}:Delete");
     }
     assert!(desktop.press_key(id(&text, "Code"), "enter", &mut never).is_err());
+
+    // The last field still has the focus.
+    quietly(window, || desktop.shortcut(window, "ctrl+a", &mut never)).unwrap();
+    sent += " plain:Ctrl+KeyA";
+    wait_title(hwnd, &sent);
+    assert!(desktop.shortcut(window, "ctrl+s", &mut |_| false).is_err());
+
+    // The red spot in the corner has no name, so it can be found only in the picture.
+    assert!(desktop.click(window, (1, 1), "left", "spot", &mut never).is_err(), "no picture yet");
+    let (_, picture) = quietly(window, || desktop.shoot(window)).unwrap();
+    let spot = red_spot(&picture);
+    let mut questions = 0;
+    let mut allow = |_: &str| {
+        questions += 1;
+        true
+    };
+    quietly(window, || desktop.click(window, spot, "left", "пятно", &mut allow)).unwrap();
+    sent += " spot";
+    wait_title(hwnd, &sent);
+    quietly(window, || desktop.click(window, spot, "left", "пятно", &mut allow)).unwrap();
+    sent += " spot";
+    wait_title(hwnd, &sent);
+    assert_eq!(questions, 1, "one permission is enough for the window");
+
+    quietly(window, || desktop.scroll(window, None, 5)).unwrap();
+    sent += " down";
+    wait_title(hwnd, &sent);
+    // The same behind a stranger's window, which must not get the wheel instead.
+    let cover = unsafe {
+        let style = WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+        CreateWindowExW(style, w!("Button"), w!(""), WS_POPUP, 0, 0, 900, 700, None, None, None, None).unwrap()
+    };
+    let _ = unsafe { ShowWindow(cover, SW_SHOWNOACTIVATE) };
+    quietly(window, || desktop.scroll(window, None, -40)).unwrap();
+    sent += " top";
+    wait_title(hwnd, &sent);
+    quietly(window, || desktop.scroll(window, None, 5)).unwrap();
+    sent += " down";
+    wait_title(hwnd, &sent);
+    unsafe { DestroyWindow(cover) }.unwrap();
 
     // It would come to the front from there, so only the user can open it again.
     let _ = unsafe { SetForegroundWindow(hwnd) };
@@ -213,6 +278,25 @@ fn reads_and_acts_without_the_mouse() {
     desktop.set_text(id(&text, "Empty field"), "секретный план", &mut |_| true).unwrap();
     assert!(desktop.press(id(&text, "Delete all"), refuse).is_err());
     assert!(asked.contains("секретный план"), "{asked}");
+
+    let area = || {
+        let mut area = RECT::default();
+        unsafe { GetWindowRect(HWND(window as _), &mut area) }.unwrap();
+        area
+    };
+    let size = |area: RECT| (area.right - area.left, area.bottom - area.top);
+    let before = area();
+    quietly(window, || desktop.arrange(window, 0, "right")).unwrap();
+    assert!(area().left > before.left.min(300) && size(area()) != size(before));
+    let here = place::monitor_of(window);
+    if let Some(here) = here {
+        let other = if here == 1 { 2 } else { 1 };
+        quietly(window, || desktop.arrange(window, other, "center")).unwrap();
+        assert_eq!(place::monitor_of(window), Some(other));
+        quietly(window, || desktop.arrange(window, here, "same")).unwrap();
+        assert_eq!(place::monitor_of(window), Some(here));
+    }
+    assert!(desktop.arrange(window, 99, "same").is_err());
 
     // A modal dialog keeps the button busy; the assistant must not hang.
     let start = Instant::now();

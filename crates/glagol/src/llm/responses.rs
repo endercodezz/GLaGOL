@@ -37,7 +37,14 @@ fn body(to: &Endpoint, request: &Request) -> Value {
                     })
                 }));
             }
-            Message::Tool { call, output } => {
+            Message::Tool { call, output, picture } => {
+                let output = match picture {
+                    Some(picture) => json!([
+                        { "type": "input_text", "text": output },
+                        { "type": "input_image", "image_url": picture }
+                    ]),
+                    None => json!(output),
+                };
                 input.push(json!({ "type": "function_call_output", "call_id": call, "output": output }));
             }
         }

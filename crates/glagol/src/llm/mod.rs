@@ -78,7 +78,12 @@ impl Reply {
 pub enum Message {
     User(String),
     Assistant(Reply),
-    Tool { call: String, output: String },
+    Tool {
+        call: String,
+        output: String,
+        /// `data:image/jpeg;base64,…`
+        picture: Option<String>,
+    },
 }
 
 pub struct Request<'a> {

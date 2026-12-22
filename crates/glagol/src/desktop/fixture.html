@@ -5,15 +5,25 @@
 <input id="plain" aria-label="Plain">
 <div id="editor" contenteditable role="textbox" aria-label="Editor" style="border: 1px solid; min-height: 2em"></div>
 <input type="password" aria-label="Code" value="hunter2">
+<!-- Has no name on purpose: it can only be seen. -->
+<canvas id="spot" width="60" height="40" style="position: fixed; right: 0; bottom: 0; background: red"></canvas>
+<div style="height: 5000px"></div>
 <script>
   // The title is updated even when other windows cover the page.
   const log = text => { document.title += ` ${text}` }
+  document.getElementById('spot').addEventListener('click', () => log('spot'))
+  let low = false
+  addEventListener('scroll', () => {
+    if (low === scrollY > 0) return
+    low = !low
+    log(low ? 'down' : 'top')
+  })
   const typed = {}
   for (const id of ['plain', 'editor']) {
     const field = document.getElementById(id)
     field.addEventListener('input', () => { typed[id] = field.value ?? field.textContent })
     field.addEventListener('keydown', event => {
-      if (event.key !== 'Enter') return log(`${id}:${event.key}`)
+      if (event.key !== 'Enter') return log(`${id}:${event.ctrlKey ? 'Ctrl+' + event.code : event.key}`)
       event.preventDefault()
       log(`${id}-sent(${typed[id] ?? ''})`)
     })

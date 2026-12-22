@@ -12,14 +12,28 @@ use crate::llm::ToolSpec;
 #[cfg(windows)]
 pub mod windows;
 
+/// The result of a tool for the model.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Output {
+    pub text: String,
+    /// `data:image/jpeg;base64,…`
+    pub picture: Option<String>,
+}
+
+impl From<String> for Output {
+    fn from(text: String) -> Self {
+        Self { text, picture: None }
+    }
+}
+
 pub trait Tools {
     fn specs(&self) -> &[ToolSpec];
     /// What the assistant is about to do, for the user.
     fn label(&self, name: &str, arguments: &Value) -> String;
     /// Runs a tool and returns a short result for the model.
-    async fn call(&mut self, name: &str, arguments: &Value) -> Result<String>;
+    async fn call(&mut self, name: &str, arguments: &Value) -> Result<Output>;
     /// What the last actions changed on the screen. `None` if nothing was done since the last look.
-    async fn look(&mut self) -> Option<String>;
+    async fn look(&mut self) -> Option<Output>;
 }
 
 /// Shows a question to the user and returns true only for a "yes". The token
@@ -34,10 +48,10 @@ enum Job {
         arguments: Value,
         by_user: bool,
         stop: CancellationToken,
-        reply: oneshot::Sender<Result<String>>,
+        reply: oneshot::Sender<Result<Output>>,
     },
     #[cfg_attr(not(windows), allow(dead_code))]
-    Look(oneshot::Sender<Option<String>>),
+    Look(oneshot::Sender<Option<Output>>),
     NewDialog,
 }
 
@@ -83,7 +97,7 @@ fn work(queue: &mpsc::Receiver<Job>, mut confirm: Confirm) {
                 if !stop.is_cancelled() {
                     let mut ask = |question: &str| confirm(question, &stop) && !stop.is_cancelled();
                     let result = if by_user {
-                        tools.call_for_user(&name, &arguments, &mut ask)
+                        tools.call_for_user(&name, &arguments, &mut ask).map(Output::from)
                     } else {
                         tools.call(&name, &arguments, &mut ask)
                     };
@@ -108,6 +122,12 @@ impl Tools for Hands {
             "read_window" => "Читаю окно".into(),
             "find_in_window" => format!("Ищу «{}»", text("text")),
             "press" => "Нажимаю".into(),
+            "click" => format!("Нажимаю «{}»", text("what")),
+            "look_at_window" => "Смотрю на окно".into(),
+            "arrange_window" => "Двигаю окно".into(),
+            "scroll" => "Прокручиваю".into(),
+            "shortcut" => format!("Нажимаю {}", text("keys")),
+            "wait" => "Жду".into(),
             "set_text" => format!("Пишу «{}»", text("text")),
             "press_key" => format!("Нажимаю клавишу {}", text("key")),
             "media" | "set_volume" => "Управляю звуком".into(),
@@ -117,11 +137,11 @@ impl Tools for Hands {
         }
     }
 
-    async fn call(&mut self, name: &str, arguments: &Value) -> Result<String> {
+    async fn call(&mut self, name: &str, arguments: &Value) -> Result<Output> {
         self.send(name, arguments, false).await
     }
 
-    async fn look(&mut self) -> Option<String> {
+    async fn look(&mut self) -> Option<Output> {
         if self.specs.is_empty() {
             return None;
         }
@@ -134,10 +154,10 @@ impl Tools for Hands {
 impl Hands {
     /// The user asked for exactly this in their own words, without the model between them.
     pub async fn call_for_user(&self, name: &str, arguments: &Value) -> Result<String> {
-        self.send(name, arguments, true).await
+        Ok(self.send(name, arguments, true).await?.text)
     }
 
-    async fn send(&self, name: &str, arguments: &Value, by_user: bool) -> Result<String> {
+    async fn send(&self, name: &str, arguments: &Value, by_user: bool) -> Result<Output> {
         let stop = CancellationToken::new();
         // If the user stops the assistant, this call is dropped and cancels its job.
         let _guard = stop.clone().drop_guard();

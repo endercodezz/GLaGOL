@@ -34,8 +34,15 @@ fn body(to: &Endpoint, request: &Request) -> Value {
                 reply.native[0].clone()
             }
             Message::Assistant(reply) => said(&reply.text, reply.calls.iter().map(plain).collect()),
-            Message::Tool { call, output } => json!({ "role": "tool", "tool_call_id": call, "content": output }),
+            Message::Tool { call, output, .. } => json!({ "role": "tool", "tool_call_id": call, "content": output }),
         });
+    }
+    // Here a tool can answer only with text, so the picture comes after all of the answers. It is always the newest.
+    if let Some(Message::Tool { picture: Some(picture), .. }) = request.history.last() {
+        messages.push(json!({ "role": "user", "content": [
+            { "type": "text", "text": "Снимок окна из последнего инструмента." },
+            { "type": "image_url", "image_url": { "url": picture } }
+        ] }));
     }
     let mut body = json!({ "model": to.model, "messages": messages, "stream": true });
     if !request.tools.is_empty() {
@@ -321,7 +328,8 @@ mod tests {
         assert_eq!(reply.calls[0].arguments, "{\"element\":1}");
         assert_eq!((reply.calls[1].name.as_str(), reply.calls[1].arguments.as_str()), ("list", "{}"));
 
-        let history = [Message::Assistant(reply), Message::Tool { call: "a".into(), output: "ok".into() }];
+        let history =
+            [Message::Assistant(reply), Message::Tool { call: "a".into(), output: "ok".into(), picture: None }];
         let request = Request { instructions: "", history: &history, tools: &[] };
         let sent = body(&to, &request);
         assert_eq!(sent["messages"][1]["reasoning_content"], "думаю");
