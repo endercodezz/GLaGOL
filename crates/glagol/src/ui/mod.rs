@@ -1,6 +1,7 @@
 //! The window: a sphere and black glass above other programs, only as much as needed now.
 
 mod app;
+mod gaze;
 mod hotkeys;
 mod icon;
 mod look;
