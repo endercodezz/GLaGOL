@@ -37,6 +37,7 @@ fn id(text: &str, label: &str) -> u32 {
 
 /// The user can move the mouse during the test. An action by the assistant
 /// would put the cursor over the test window or bring that window to the front.
+#[track_caller]
 fn quietly<T>(window: isize, action: impl FnOnce() -> T) -> T {
     let hwnd = HWND(window as _);
     let cursor = || {
