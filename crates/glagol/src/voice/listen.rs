@@ -1,4 +1,4 @@
-//! The microphone. It is open only while the user talks to the assistant.
+//! The microphone while the user talks to the assistant. `wake` waits for the name.
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
@@ -27,14 +27,27 @@ impl Level {
 
 const HELD: u8 = 0;
 const FREE: u8 = 1;
-const FINISH: u8 = 2;
-const CANCEL: u8 = 3;
+pub(super) const FINISH: u8 = 2;
+pub(super) const CANCEL: u8 = 3;
 
 /// A conversation with the microphone from another thread.
 #[derive(Clone)]
 pub struct Listening(Arc<AtomicU8>);
 
 impl Listening {
+    /// For a request that begins with the name: there is no key to let go.
+    pub(super) fn hands_free_from_start() -> Self {
+        Self(Arc::new(AtomicU8::new(FREE)))
+    }
+
+    pub(super) fn state(&self) -> u8 {
+        self.0.load(Ordering::Relaxed)
+    }
+
+    pub fn is(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
     /// The user let the key go quickly: a pause in speech will end the recording.
     pub fn hands_free(&self) {
         let _ = self.0.compare_exchange(HELD, FREE, Ordering::Relaxed, Ordering::Relaxed);
@@ -98,9 +111,9 @@ fn record(state: &AtomicU8, level: &Level, so_far: &impl Fn(Sound)) -> Result<Op
     }
 }
 
-type Chunks = mpsc::Receiver<Result<Vec<f32>>>;
+pub(super) type Chunks = mpsc::Receiver<Result<Vec<f32>>>;
 
-fn open() -> Result<(Stream, Chunks, u32)> {
+pub(super) fn open() -> Result<(Stream, Chunks, u32)> {
     let device = cpal::default_host().default_input_device().context("Микрофон не найден")?;
     let config = device
         .default_input_config()
@@ -149,7 +162,7 @@ where
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Verdict {
+pub(super) enum Verdict {
     /// Waiting for speech or hearing it.
     Listening,
     /// There was speech, and then a pause.
@@ -159,18 +172,18 @@ enum Verdict {
 }
 
 /// Decides by loudness when speech begins and ends.
-struct Ear {
-    sound: Sound,
+pub(super) struct Ear {
+    pub sound: Sound,
     frame: usize,
-    checked: usize,
+    pub checked: usize,
     /// How loud the last seconds were: the quietest of them is the noise of the room.
     recent: VecDeque<f32>,
-    speech: usize,
-    silence: usize,
-    loudness: f32,
+    pub speech: usize,
+    pub silence: usize,
+    pub loudness: f32,
 }
 
-const FRAMES_PER_SECOND: usize = 50;
+pub(super) const FRAMES_PER_SECOND: usize = 50;
 /// Speech shorter than this is a click or a cough.
 const SHORTEST: usize = FRAMES_PER_SECOND / 5;
 const PAUSE: usize = FRAMES_PER_SECOND * 6 / 5;
@@ -181,13 +194,20 @@ const PATIENCE: usize = FRAMES_PER_SECOND * 8;
 const LONGEST: usize = FRAMES_PER_SECOND * 120;
 
 impl Ear {
-    fn new(rate: u32) -> Self {
+    pub fn new(rate: u32) -> Self {
         let frame = (rate as usize / FRAMES_PER_SECOND).max(1);
         let sound = Sound { samples: Vec::new(), rate };
         Self { sound, frame, checked: 0, recent: VecDeque::new(), speech: 0, silence: 0, loudness: 0.0 }
     }
 
-    fn hear(&mut self, chunk: &[f32]) -> Verdict {
+    /// Keeps only this many of the last frames.
+    pub fn forget(&mut self, keep: usize) {
+        let extra = self.checked.saturating_sub(keep);
+        self.sound.samples.drain(..extra * self.frame);
+        self.checked -= extra;
+    }
+
+    pub fn hear(&mut self, chunk: &[f32]) -> Verdict {
         self.sound.samples.extend_from_slice(chunk);
         while self.sound.samples.len() >= (self.checked + 1) * self.frame {
             let frame = &self.sound.samples[self.checked * self.frame..][..self.frame];

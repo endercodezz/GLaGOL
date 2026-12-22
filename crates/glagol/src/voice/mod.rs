@@ -9,6 +9,11 @@ pub mod speak;
 mod supertonic;
 #[cfg(windows)]
 mod system;
+pub mod wake;
+
+fn gcd(a: u32, b: u32) -> u32 {
+    if b == 0 { a.max(1) } else { gcd(b, a % b) }
+}
 
 /// One channel of sound.
 #[derive(Clone, Debug, Default)]
@@ -24,24 +29,34 @@ impl Sound {
             return Self { rate, ..self };
         }
         const LOBES: f64 = 16.0;
-        let step = f64::from(self.rate) / f64::from(rate);
+        let common = gcd(self.rate, rate);
+        let (from, to) = ((self.rate / common) as usize, (rate / common) as usize);
+        let step = from as f64 / to as f64;
         // Going down, everything above the new limit must be removed first.
         let cutoff = (1.0 / step).min(1.0) * 0.95;
         let reach = LOBES / cutoff;
-        let length = (self.samples.len() as f64 / step) as usize;
-        let samples = (0..length).map(|i| {
-            let center = i as f64 * step;
-            let first = (center - reach).ceil().max(0.0) as usize;
-            let last = ((center + reach) as usize).min(self.samples.len() - 1);
-            let mut sum = 0.0;
-            for (j, sample) in self.samples[first..=last].iter().enumerate() {
-                let distance = (first + j) as f64 - center;
+        let side = reach as usize;
+        // The places between the old samples repeat, so their weights are counted once.
+        let weights = |phase: usize| {
+            (0..=2 * side + 1).map(move |j| {
+                let distance = j as f64 - side as f64 - phase as f64 / to as f64;
+                if distance.abs() > reach {
+                    return 0.0;
+                }
                 let x = std::f64::consts::PI * distance * cutoff;
                 let sinc = if x == 0.0 { 1.0 } else { x.sin() / x };
                 let window = 0.5 + 0.5 * (std::f64::consts::PI * distance / reach).cos();
-                sum += f64::from(*sample) * sinc * window;
-            }
-            (sum * cutoff) as f32
+                (sinc * window * cutoff) as f32
+            })
+        };
+        let length = self.samples.len() * to / from;
+        let table: Vec<Vec<f32>> = (0..to.min(length)).map(|i| weights(i * from % to).collect()).collect();
+        let samples = (0..length).map(|i| {
+            let center = i * from / to;
+            let first = center.saturating_sub(side);
+            let skipped = first + side - center;
+            let near = &self.samples[first..(center + side + 2).min(self.samples.len())];
+            near.iter().zip(&table[i % to][skipped..]).map(|(sample, weight)| sample * weight).sum::<f32>()
         });
         Self { samples: samples.collect(), rate }
     }

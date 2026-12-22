@@ -1,15 +1,16 @@
 //! Clicks and the wheel for one chosen window. They go to its message queue,
 //! so the user's mouse stays where it is and the window can be behind others.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::ScreenToClient;
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
 use windows::Win32::UI::WindowsAndMessaging::{
     CWP_SKIPDISABLED, CWP_SKIPINVISIBLE, CWP_SKIPTRANSPARENT, ChildWindowFromPointEx, GA_ROOT, GetAncestor,
-    PostMessageW, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDOWN,
-    WM_RBUTTONUP, WindowFromPoint,
+    GetForegroundWindow, PostMessageW, SetForegroundWindow, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_RBUTTONUP, WindowFromPoint,
 };
 
 const LEFT_HELD: usize = 1;
@@ -50,7 +51,37 @@ pub fn is_seen(window: HWND, at: POINT) -> bool {
     unsafe { GetAncestor(WindowFromPoint(at), GA_ROOT) == window }
 }
 
+/// How long a window can think before it comes to the front after a click.
+pub const RISES: Duration = Duration::from_millis(700);
+
+fn last_input() -> u32 {
+    let mut info = LASTINPUTINFO { cbSize: size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
+    let _ = unsafe { GetLastInputInfo(&mut info) };
+    info.dwTime
+}
+
+/// Chromium asks to be in front a moment after a click. Windows refuses while the user works,
+/// but allows it when nobody has touched the computer for a while. Then the front goes back.
+fn keep_behind(window: HWND) {
+    let (user, touched) = (unsafe { GetForegroundWindow() }, last_input());
+    if user == window || user.is_invalid() {
+        return;
+    }
+    let (window, user) = (window.0 as isize, user.0 as isize);
+    std::thread::spawn(move || {
+        let start = Instant::now();
+        // If the user touches anything, the user decides what is in front.
+        while start.elapsed() < RISES && last_input() == touched {
+            if unsafe { GetForegroundWindow() } == HWND(window as _) {
+                let _ = unsafe { SetForegroundWindow(HWND(user as _)) };
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    });
+}
+
 pub fn click(window: HWND, at: POINT, button: &str) -> Result<()> {
+    keep_behind(window);
     let _active = super::keys::Active::pretend(window)?;
     let target = deepest(window, at);
     let point = inside(target, at);

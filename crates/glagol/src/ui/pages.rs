@@ -536,6 +536,15 @@ fn voice(ui: &mut Ui, view: &View, settings: &mut Settings, commands: &mut Vec<C
         ui.label("Речь распознаётся на этом компьютере, запись никуда не уходит. Модель нужно один раз скачать. Следом скачается живой голос, если он выбран.");
         download(ui, view, Part::Ears, commands);
     }
+    let about = format!(
+        "Скажи «{}, открой браузер». Микрофон включён всё время, но слушает его только этот компьютер: \
+         слова без имени сразу забываются и никуда не уходят.",
+        settings.name
+    );
+    look::switch(ui, &mut settings.answers_to_name, "Откликаться на имя", &about);
+    if let Some(problem) = view.wake_problem.as_ref().filter(|_| settings.answers_to_name) {
+        ui.label(RichText::new(problem).color(palette.alert));
+    }
     ui.add_space(8.0);
     ui.label(RichText::new("Озвучка").font(look::strong(14.0)));
     let voice = &mut settings.voice;

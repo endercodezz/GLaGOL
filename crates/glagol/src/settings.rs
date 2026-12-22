@@ -116,6 +116,8 @@ pub struct Settings {
     pub rules: String,
     /// Simple requests are done at once, without the model.
     pub reflexes: bool,
+    /// The microphone waits for the name, on this computer only.
+    pub answers_to_name: bool,
     pub providers: Vec<Provider>,
     /// The provider that answers now.
     pub active: String,
@@ -129,6 +131,7 @@ impl Default for Settings {
             name: "Говорун".into(),
             rules: String::new(),
             reflexes: true,
+            answers_to_name: true,
             providers: Vec::new(),
             active: String::new(),
             voice: Voice::default(),

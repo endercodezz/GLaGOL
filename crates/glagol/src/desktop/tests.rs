@@ -20,7 +20,8 @@ impl Drop for Fixture {
 }
 
 fn wait_for(title: &str) -> isize {
-    for _ in 0..100 {
+    // A busy computer can start PowerShell for a long time.
+    for _ in 0..400 {
         if let Some(window) = super::windows().iter().find(|w| w.title == title) {
             return window.id;
         }
@@ -36,6 +37,7 @@ fn id(text: &str, label: &str) -> u32 {
 
 /// The user can move the mouse during the test. An action by the assistant
 /// would put the cursor over the test window or bring that window to the front.
+#[track_caller]
 fn quietly<T>(window: isize, action: impl FnOnce() -> T) -> T {
     let hwnd = HWND(window as _);
     let cursor = || {
@@ -68,14 +70,6 @@ fn red_spot(url: &str) -> (i32, i32) {
     assert!(red.len() > 500, "no red spot in the picture, {} pixels", red.len());
     let count = red.len() as i32;
     (red.iter().map(|p| p.0).sum::<i32>() / count, red.iter().map(|p| p.1).sum::<i32>() / count)
-}
-
-fn until(what: &str, done: impl Fn() -> bool) {
-    let start = Instant::now();
-    while !done() {
-        assert!(start.elapsed() < Duration::from_secs(5), "waited too long: {what}");
-        std::thread::sleep(Duration::from_millis(20));
-    }
 }
 
 fn wait_title(window: HWND, wanted: &str) {
@@ -127,10 +121,16 @@ fn types_and_sends_in_a_background_chromium_window() {
     let text = wait_text(&mut desktop, window, "«Editor»");
     // Edge opens in front. Give the place back to the user.
     let give_back = || {
-        let _ = unsafe { SetForegroundWindow(user) };
-        until("the test window goes to the back", || {
-            ![hwnd, HWND::default()].contains(&unsafe { GetForegroundWindow() })
-        });
+        // Edge comes to the front once more while it is starting, so the back must be for good.
+        let (start, mut last) = (Instant::now(), Instant::now());
+        while last.elapsed() < Duration::from_secs(1) {
+            if [hwnd, HWND::default()].contains(&unsafe { GetForegroundWindow() }) {
+                assert!(start.elapsed() < Duration::from_secs(15), "the test window stays in front");
+                let _ = unsafe { SetForegroundWindow(user) };
+                last = Instant::now();
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
     };
     give_back();
     let mut never = |question: &str| -> bool { panic!("unexpected question: {question}") };
@@ -179,10 +179,16 @@ fn types_and_sends_in_a_background_chromium_window() {
         questions += 1;
         true
     };
-    quietly(window, || desktop.click(window, spot, "left", "пятно", &mut allow)).unwrap();
+    // The window may try to come to the front, but it must not stay there.
+    let click = |desktop: &mut Desktop, allow: &mut dyn FnMut(&str) -> bool| {
+        let done = desktop.click(window, spot, "left", "пятно", allow);
+        std::thread::sleep(mouse::RISES);
+        done
+    };
+    quietly(window, || click(&mut desktop, &mut allow)).unwrap();
     sent += " spot";
     wait_title(hwnd, &sent);
-    quietly(window, || desktop.click(window, spot, "left", "пятно", &mut allow)).unwrap();
+    quietly(window, || click(&mut desktop, &mut allow)).unwrap();
     sent += " spot";
     wait_title(hwnd, &sent);
     assert_eq!(questions, 1, "one permission is enough for the window");
