@@ -40,8 +40,10 @@ try {
             '--framework', 'vcredist143-x64', '--outputDir', (Join-Path $dist 'release'))
         Push-Location (Join-Path $dist 'release')
         try {
-            Get-ChildItem -File | Get-FileHash -Algorithm SHA256 |
-                ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path $_.Path -Leaf)" } | Set-Content SHA256SUMS.txt -Encoding ascii
+            $sums = Get-ChildItem -File | Get-FileHash -Algorithm SHA256 |
+                ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path $_.Path -Leaf)`n" }
+            # sha256sum takes a Windows line end for a part of the name.
+            [IO.File]::WriteAllText((Join-Path $PWD 'SHA256SUMS.txt'), -join $sums)
         } finally { Pop-Location }
     }
 } finally { Pop-Location }
