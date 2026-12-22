@@ -10,6 +10,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 
+pub const SIGN_OUT_NOT_CONFIRMED: &str = "Вход на этом компьютере удалён, но ChatGPT не подтвердил выход. \
+     Отключить GLaGOL можно в настройках ChatGPT";
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Reply {
@@ -19,6 +22,7 @@ struct Reply {
     sharing: Option<bool>,
     access_token: Option<String>,
     expires_at: Option<u64>,
+    revoked: Option<bool>,
 }
 
 struct Cached {
@@ -67,9 +71,10 @@ impl Login {
         Ok(self.run("status", Duration::from_secs(60)).await?.sharing == Some(true))
     }
 
-    pub async fn sign_out(&mut self) -> Result<()> {
+    /// False when this computer forgot the sign-in, but ChatGPT did not confirm it.
+    pub async fn sign_out(&mut self) -> Result<bool> {
         self.cached = None;
-        self.run("logout", Duration::from_secs(60)).await.map(|_| ())
+        Ok(self.run("logout", Duration::from_secs(120)).await?.revoked == Some(true))
     }
 
     /// A token that works for at least another minute.
@@ -99,9 +104,9 @@ fn parse_reply(stdout: &[u8]) -> Result<Reply> {
     }
     let code = reply.code.as_deref().unwrap_or("unknown");
     match code {
-        "sign_in_required" => bail!("Сначала войди в ChatGPT в настройках"),
+        "sign_in_required" | "session_damaged" => bail!("Сначала войди в ChatGPT в настройках"),
         "sharing_not_enabled" => bail!("Доступ к тарифу ChatGPT не разрешён. Войди заново в настройках"),
-        _ => bail!("{} ({code})", reply.message.as_deref().unwrap_or("Ошибка входа")),
+        _ => bail!("{}", reply.message.unwrap_or_else(|| format!("Ошибка входа ({code})"))),
     }
 }
 

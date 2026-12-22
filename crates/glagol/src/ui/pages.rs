@@ -161,14 +161,25 @@ impl Pages {
         let palette = &look::PALETTE;
         ui.label(RichText::new("Подключи модель").heading());
         ui.label(
-            RichText::new("Открыть программу, сменить громкость или засечь время можно и без неё. Для остального нужна модель. Ключ хранит Windows, разговоры остаются на этом компьютере.")
-                .color(palette.muted),
+            RichText::new(
+                "Открыть программу, сменить громкость или засечь время можно и без неё. Для остального нужна модель.",
+            )
+            .color(palette.muted),
         );
         ui.add_space(4.0);
         let mut settings = engine.view().settings.clone();
         let mut commands = Vec::new();
+        if cfg!(windows) {
+            if main_button(ui, "Продолжить с ChatGPT").clicked() {
+                settings.use_chatgpt();
+                commands.push(Command::SignIn);
+            }
+            ui.label(RichText::new("Твоя подписка, вход через браузер, ключ не нужен.").color(palette.muted).small());
+            ui.add_space(8.0);
+            ui.label(RichText::new("Или другая модель").font(look::strong(14.0)));
+        }
         ScrollArea::vertical().max_height(HEIGHT - 60.0).show(ui, |ui| {
-            self.services(ui, &mut settings, &mut commands);
+            self.other_services(ui, &mut settings, &mut commands);
         });
         ui.add_space(4.0);
         if ui.button("Решу позже").clicked() {
@@ -185,8 +196,14 @@ impl Pages {
         let has_chatgpt = settings.providers.iter().any(|provider| provider.kind == Kind::ChatGpt);
         if cfg!(windows) && !has_chatgpt && service(ui, "ChatGPT", "твоя подписка, вход через браузер, без ключа")
         {
-            self.add(settings, Provider::chatgpt());
+            settings.use_chatgpt();
+            commands.push(Command::SignIn);
+            self.adding = false;
         }
+        self.other_services(ui, settings, commands);
+    }
+
+    fn other_services(&mut self, ui: &mut Ui, settings: &mut Settings, commands: &mut Vec<Command>) {
         for preset in PRESETS {
             let about = SERVICES.iter().find(|(name, ..)| *name == preset.name).map_or("", |(_, about, _)| about);
             if service(ui, preset.name, about) {
