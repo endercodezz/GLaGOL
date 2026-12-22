@@ -20,7 +20,9 @@ use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, SW_SHOWNORMAL, WM_CLOSE};
 use windows::core::{HSTRING, PCWSTR, w};
 
+use super::Output;
 use crate::apps;
+use crate::desktop::place;
 use crate::desktop::{Confirm, Desktop, Window, windows};
 use crate::llm::ToolSpec;
 use crate::reflex::closest;
@@ -31,6 +33,10 @@ pub struct WindowsTools {
     desktop: Option<Desktop>,
     /// The model has read a window in this dialog, so its next wishes can come from there.
     has_read: bool,
+    /// The window of the last action. The model has not seen what changed there.
+    acted: Option<isize>,
+    /// That action was made by a picture, so a new one is needed.
+    by_picture: bool,
 }
 
 /// English names of programs that every Windows has, whatever its language.
@@ -65,7 +71,7 @@ fn start(app: &str, confirm: Confirm) -> Result<String> {
 }
 
 /// Starts a program and waits for its window, so the model can read it at once.
-fn open_app(app: &str, confirm: Confirm) -> Result<String> {
+fn open_app(app: &str, confirm: Confirm) -> Result<(String, Option<isize>)> {
     let active = |list: &[Window]| list.iter().find(|w| w.active).map(|w| w.id);
     let before = windows();
     let name = start(app, confirm)?;
@@ -74,13 +80,21 @@ fn open_app(app: &str, confirm: Confirm) -> Result<String> {
         std::thread::sleep(Duration::from_millis(100));
         let now = windows();
         let is_new = |w: &&Window| before.iter().all(|old| old.id != w.id);
-        // A program that was already open only comes to the front.
-        let came_forward = |w: &&Window| w.active && active(&before) != Some(w.id);
+        // A program that was already open only comes to the front. Another window can get there too,
+        // for example when something closes, so a stranger has to stay in front for a while.
+        let is_named = |w: &Window| {
+            let name = name.to_lowercase();
+            w.title.to_lowercase().contains(&name) || w.process.to_lowercase().contains(&name)
+        };
+        let came_forward = |w: &&Window| {
+            w.active && active(&before) != Some(w.id) && (is_named(w) || start.elapsed() > Duration::from_secs(2))
+        };
         if let Some(window) = now.iter().find(is_new).or_else(|| now.iter().find(came_forward)) {
-            return Ok(format!("{name}: открыто окно {} «{}» ({})", window.id, window.title, window.process));
+            let text = format!("{name}: открыто окно {} «{}» ({})", window.id, window.title, window.process);
+            return Ok((text, Some(window.id)));
         }
     }
-    Ok(format!("{name}: запуск прошёл, но новое окно не появилось. Открытые окна:\n{}", list(&windows())))
+    Ok((format!("{name}: запуск прошёл, но новое окно не появилось. Открытые окна:\n{}", list(&windows())), None))
 }
 
 pub fn list(windows: &[Window]) -> String {
@@ -89,7 +103,8 @@ pub fn list(windows: &[Window]) -> String {
     }
     let line = |w: &Window| {
         let active = if w.active { ", активное" } else { "" };
-        format!("{}: «{}» ({}){active}", w.id, w.title, w.process)
+        let monitor = place::monitor_of(w.id).map(|number| format!(", монитор {number}")).unwrap_or_default();
+        format!("{}: «{}» ({}){monitor}{active}", w.id, w.title, w.process)
     };
     windows.iter().map(line).collect::<Vec<_>>().join("\n")
 }
@@ -117,7 +132,7 @@ pub fn specs() -> Vec<ToolSpec> {
     vec![
         tool(
             "open_app",
-            "Open any installed program for the user and get its window id. \
+            "Open any installed program for the user. The result shows its window. \
              If the program is already in list_windows, read that window instead.",
             json!({ "app": {
                 "type": "string",
@@ -152,11 +167,11 @@ pub fn specs() -> Vec<ToolSpec> {
             "Close the windows of a program as the user would. The program itself asks about unsaved work.",
             json!({ "app": { "type": "string", "description": "Name of the program." } }),
         ),
-        tool("list_windows", "List open windows from front to back, with ids.", json!({})),
+        tool("list_windows", "List open windows from front to back, with ids and monitors.", json!({})),
         tool(
             "read_window",
-            "Read a window as text. Elements you can act on have numbers. Read again to see what changed; \
-             old numbers of that window stop working.",
+            "Read a window as text. Elements you can act on have numbers. After your actions the window is shown \
+             by itself with new numbers, so read it again only if it was still loading.",
             json!({ "window": window }),
         ),
         tool(
@@ -168,7 +183,7 @@ pub fn specs() -> Vec<ToolSpec> {
         tool(
             "press",
             "Press a button, link, menu item, checkbox or list row by its number. \
-             Several presses in a row can be sent together; they run in order.",
+             Send all presses you already know together, in one answer; they run in order and it is much faster.",
             json!({ "element": element }),
         ),
         tool(
@@ -181,6 +196,54 @@ pub fn specs() -> Vec<ToolSpec> {
             "Press a key in an element, usually Enter in a text field. Use it to send or search \
              when the window has no button for that. Prefer press for buttons.",
             json!({ "element": element, "key": { "type": "string", "enum": Desktop::key_names() } }),
+        ),
+        tool(
+            "arrange_window",
+            "Move a window to another monitor, to a half of the screen, make it full, minimize it \
+             or bring it to the front. \"same\" keeps the size.",
+            json!({
+                "window": window,
+                "monitor": { "type": "integer", "description": "Number from list_windows, 0 for the present one." },
+                "place": { "type": "string", "enum": place::PLACES }
+            }),
+        ),
+        tool(
+            "look_at_window",
+            "See a picture of a window. Use it when read_window says too little: drawings, video, maps, games, \
+             buttons without names. Reading is faster when there is text.",
+            json!({ "window": window }),
+        ),
+        tool(
+            "click",
+            "Click a place in the last picture of the window. Prefer press when the element has a number.",
+            json!({
+                "window": window,
+                "x": { "type": "integer", "description": "Pixels from the left of the picture." },
+                "y": { "type": "integer", "description": "Pixels from the top of the picture." },
+                "button": { "type": "string", "enum": ["left", "double", "right"] },
+                "what": { "type": "string", "description": "What is there, in the words of the user's language." }
+            }),
+        ),
+        tool(
+            "scroll",
+            "Turn the mouse wheel over a window.",
+            json!({
+                "window": window,
+                "x": { "type": "integer", "description": "Place in the last picture, -1 for the middle." },
+                "y": { "type": "integer", "description": "Place in the last picture, -1 for the middle." },
+                "notches": { "type": "integer", "description": "Down is positive, up is negative. A page is about 6." }
+            }),
+        ),
+        tool(
+            "shortcut",
+            "Press keys together in a window, for example ctrl+t for a new tab, ctrl+l for the address, alt+left to go \
+             back, ctrl+f to search.",
+            json!({ "window": window, "keys": { "type": "string" } }),
+        ),
+        tool(
+            "wait",
+            "Wait for something that loads. The window is not shown after it, read it yourself.",
+            json!({ "seconds": { "type": "integer", "description": "From 1 to 10." } }),
         ),
     ]
 }
@@ -289,6 +352,9 @@ impl WindowsTools {
 
     pub fn new_dialog(&mut self) {
         self.has_read = false;
+        if let Some(desktop) = &mut self.desktop {
+            desktop.forget_trust();
+        }
     }
 
     /// The words of the user cannot carry a trap from a window, so there is nothing to ask about.
@@ -296,14 +362,28 @@ impl WindowsTools {
         match (name, arguments["app"].as_str(), arguments["url"].as_str()) {
             ("open_app", Some(app), _) => start(app, confirm),
             ("open_link", _, Some(url)) => open_link(url, false, confirm),
-            _ => self.call(name, arguments, confirm),
+            _ => self.call(name, arguments, confirm).map(|output| output.text),
         }
     }
 
-    pub fn call(&mut self, name: &str, arguments: &Value, confirm: Confirm) -> Result<String> {
+    pub fn call(&mut self, name: &str, arguments: &Value, confirm: Confirm) -> Result<Output> {
+        if name == "look_at_window" {
+            self.has_read = true;
+            self.acted = None;
+            let (text, picture) = self.desktop()?.shoot(number(arguments, "window")?)?;
+            return Ok(Output { text, picture: Some(picture) });
+        }
+        self.act(name, arguments, confirm).map(Output::from)
+    }
+
+    fn act(&mut self, name: &str, arguments: &Value, confirm: Confirm) -> Result<String> {
         let text = |key: &str| arguments[key].as_str().with_context(|| format!("{key} is missing"));
         match name {
-            "open_app" => open_app(text("app")?, confirm),
+            "open_app" => {
+                let (opened, window) = open_app(text("app")?, confirm)?;
+                (self.acted, self.by_picture) = (window, false);
+                Ok(opened)
+            }
             "open_link" => open_link(text("url")?, self.has_read, confirm),
             "media" => media(text("action")?, arguments["times"].as_i64().unwrap_or(1)),
             "set_volume" => set_volume(number(arguments, "percent")?),
@@ -311,20 +391,71 @@ impl WindowsTools {
             "close_app" => close_app(text("app")?),
             "list_windows" => {
                 self.has_read = true;
-                Ok(list(&windows()))
+                Ok(format!("{}\n{}", place::describe_monitors(), list(&windows())))
             }
             "read_window" => {
                 self.has_read = true;
+                self.acted = None;
                 self.desktop()?.read(number(arguments, "window")?)
             }
             "find_in_window" => {
                 self.has_read = true;
                 self.desktop()?.find(number(arguments, "window")?, text("text")?)
             }
-            "press" => self.desktop()?.press(number(arguments, "element")?, confirm),
-            "press_key" => self.desktop()?.press_key(number(arguments, "element")?, text("key")?, confirm),
-            "set_text" => self.desktop()?.set_text(number(arguments, "element")?, text("text")?, confirm),
+            "press" | "press_key" | "set_text" => {
+                let element = number(arguments, "element")?;
+                let desktop = self.desktop()?;
+                let window = desktop.window_of(element);
+                let done = match name {
+                    "press" => desktop.press(element, confirm),
+                    "press_key" => desktop.press_key(element, text("key")?, confirm),
+                    _ => desktop.set_text(element, text("text")?, confirm),
+                }?;
+                (self.acted, self.by_picture) = (window, false);
+                Ok(done)
+            }
+            "arrange_window" => {
+                self.desktop()?.arrange(number(arguments, "window")?, number(arguments, "monitor")?, text("place")?)
+            }
+            "click" | "scroll" | "shortcut" => {
+                let window = number(arguments, "window")?;
+                let desktop = self.desktop()?;
+                let point = || Ok::<_, anyhow::Error>((number(arguments, "x")?, number(arguments, "y")?));
+                let done = match name {
+                    "click" => desktop.click(window, point()?, text("button")?, text("what")?, confirm),
+                    "scroll" => {
+                        let place = Some(point()?).filter(|(x, y)| *x >= 0 && *y >= 0);
+                        desktop.scroll(window, place, number::<i32>(arguments, "notches")?.clamp(-50, 50))
+                    }
+                    _ => desktop.shortcut(window, text("keys")?, confirm),
+                }?;
+                let by_picture = desktop.was_shot(window);
+                (self.acted, self.by_picture) = (Some(window), by_picture);
+                Ok(done)
+            }
+            "wait" => {
+                std::thread::sleep(Duration::from_secs(number::<u64>(arguments, "seconds")?.clamp(1, 10)));
+                Ok("подождал".into())
+            }
             _ => bail!("unknown tool"),
+        }
+    }
+
+    /// The window of the last action as it is now. Numbers from before stop working.
+    pub fn look(&mut self) -> Option<Output> {
+        let window = self.acted.take()?;
+        self.has_read = true;
+        let by_picture = self.by_picture;
+        let desktop = self.desktop().ok()?;
+        match desktop.read_settled(window) {
+            Ok(text) => {
+                let picture = by_picture.then(|| desktop.shoot(window).ok()).flatten().map(|(_, picture)| picture);
+                Some(Output {
+                    text: format!("Окно после действия, номера новые:\n{text}"), picture
+                })
+            }
+            // The button could close it or open another one.
+            Err(_) => Some(format!("Это окно больше не прочитать. Открытые окна:\n{}", list(&windows())).into()),
         }
     }
 }
@@ -373,7 +504,7 @@ mod tests {
     fn calculates_in_the_calculator() {
         let mut tools = WindowsTools::default();
         let mut call = |name: &str, arguments: Value| {
-            tools.call(name, &arguments, &mut |question| panic!("unexpected question: {question}")).unwrap()
+            tools.call(name, &arguments, &mut |question| panic!("unexpected question: {question}")).unwrap().text
         };
         let installed = apps::installed().unwrap();
         let app = ["Калькулятор", "Calculator"].into_iter().find(|name| installed.iter().any(|a| a.name == *name));
@@ -392,11 +523,12 @@ mod tests {
                 line.unwrap_or_else(|| panic!("no {names:?} in\n{text}")).split(':').next().unwrap().parse().unwrap();
             call("press", json!({ "element": element }));
         }
-        let text = call("read_window", json!({ "window": window }));
+        let text = tools.look().unwrap().text;
         assert!(text.contains("84"), "{text}");
+        assert!(tools.look().is_none());
         let close = text.lines().find(|line| line.contains("«Закрыть") || line.contains("«Close"));
         if let Some(element) = close.and_then(|line| line.split(':').next()?.parse::<u32>().ok()) {
-            call("press", json!({ "element": element }));
+            tools.call("press", &json!({ "element": element }), &mut |_| true).unwrap();
         }
     }
 }

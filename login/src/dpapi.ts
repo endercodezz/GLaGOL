@@ -1,6 +1,5 @@
 // Windows DPAPI: only the same Windows user on the same computer can decrypt.
 import { dlopen, FFIType, ptr, toArrayBuffer, type Pointer } from "bun:ffi";
-import type { CredentialEncryption } from "../third_party/openai-siwc-local/src/index.js";
 
 const CRYPTPROTECT_UI_FORBIDDEN = 0x1;
 const DATA_BLOB_SIZE = 16; // DWORD cbData, padding, BYTE* pbData
@@ -36,9 +35,7 @@ function call(operation: Operation, input: Uint8Array): Uint8Array {
   }
 }
 
-export const dpapi: CredentialEncryption = {
-  id: "windows-dpapi-user",
-  isAvailable: () => process.platform === "win32",
-  encrypt: (plaintext) => call("CryptProtectData", new TextEncoder().encode(plaintext)),
-  decrypt: (ciphertext) => new TextDecoder("utf-8", { fatal: true }).decode(call("CryptUnprotectData", ciphertext)),
+export const dpapi = {
+  encrypt: (plaintext: string) => call("CryptProtectData", new TextEncoder().encode(plaintext)),
+  decrypt: (ciphertext: Uint8Array) => new TextDecoder("utf-8", { fatal: true }).decode(call("CryptUnprotectData", ciphertext)),
 };

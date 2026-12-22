@@ -1,9 +1,12 @@
 name: Релиз
 
-# Only a version tag, for example v0.1.0. The release stays a draft until the maintainer publishes it.
+# A version tag, for example v0.1.0, makes a draft release; the maintainer publishes it.
+# A pull request that changes the packaging only checks that the installer works.
 on:
   push:
     tags: ["v*"]
+  pull_request:
+    paths: [".github/workflows/release.yml", "scripts/**", ".config/**"]
 
 permissions:
   contents: read
@@ -20,6 +23,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Тег совпадает с версией
+        if: github.ref_type == 'tag'
         shell: bash
         run: test "v$(cargo metadata --no-deps --format-version 1 --locked | jq -r '.packages[] | select(.name == "glagol").version')" = "$GITHUB_REF_NAME"
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
@@ -28,7 +32,32 @@ jobs:
       - run: cargo test --locked --lib
       - run: ./scripts/build.ps1 -Installer
         shell: pwsh
+      - name: Установщик ставит программу и удаляет её без данных пользователя
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Push-Location dist/release
+          bash -c 'sha256sum -c SHA256SUMS.txt'
+          if ($LASTEXITCODE) { throw 'Контрольные суммы не сходятся' }
+          Pop-Location
+          $data = Join-Path $env:APPDATA 'GLaGOL'
+          New-Item -ItemType Directory -Force $data | Out-Null
+          Set-Content (Join-Path $data 'settings.json') '{}'
+          $folder = Join-Path $env:RUNNER_TEMP 'GLaGOL'
+          $setup = Start-Process dist/release/GLaGOL-win-Setup.exe -ArgumentList '--silent', '--installto', $folder -Wait -PassThru
+          if ($setup.ExitCode) { throw "Установщик вернул $($setup.ExitCode)" }
+          & "$folder/current/glagol-cli.exe" --help
+          if ($LASTEXITCODE) { throw 'Программа не запускается' }
+          foreach ($name in 'glagol.exe', 'glagol-login.exe') {
+            if (-not (Test-Path "$folder/current/$name")) { throw "Нет $name" }
+          }
+          $remove = Start-Process "$folder/Update.exe" -ArgumentList '--uninstall', '--silent' -Wait -PassThru
+          if ($remove.ExitCode) { throw "Удаление вернуло $($remove.ExitCode)" }
+          if (Test-Path "$folder/current/glagol.exe") { throw 'Программа не удалилась' }
+          if (-not (Test-Path (Join-Path $data 'settings.json'))) { throw 'Удаление затронуло данные пользователя' }
       - name: Черновик релиза
+        if: github.ref_type == 'tag'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}

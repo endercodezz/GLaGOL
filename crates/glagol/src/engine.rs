@@ -15,7 +15,7 @@ use tokio::sync::{Mutex as AsyncMutex, mpsc as queue};
 use tokio::task::spawn_local;
 use tokio_util::sync::CancellationToken;
 
-use crate::auth::Login;
+use crate::auth::{Login, SIGN_OUT_NOT_CONFIRMED};
 use crate::brain::{Access, Brain, Event, Outcome};
 use crate::history::{Author, Chat, Entry, History};
 use crate::llm::{Client, Endpoint, Model, Protocol, clean_base};
@@ -454,21 +454,21 @@ impl Worker {
             }
             Command::RemoveProvider(id) => {
                 secrets::set(&id, "")?;
+                let is_chatgpt =
+                    self.shared.view().settings.providers.iter().any(|p| p.id == id && p.kind == Kind::ChatGpt);
                 self.settings(|settings| settings.remove(&id))?;
                 self.shared.change(|view| {
                     view.connections.remove(&id);
                     view.keys.remove(&id);
                 });
+                // Without this the next sign-in could not choose another account.
+                if is_chatgpt {
+                    self.sign_out().await?;
+                }
             }
             Command::Connect(id) => self.connect(&id),
             Command::SignIn => self.sign_in(),
-            Command::SignOut => {
-                let mut login = self.login.lock().await;
-                login.take().map_or_else(Login::locate, Ok)?.sign_out().await?;
-                self.shared.change(|view| {
-                    view.connections.remove("chatgpt");
-                });
-            }
+            Command::SignOut => self.sign_out().await?,
             Command::Download(part) => self.download(part),
             Command::StopDownload(part) => {
                 if let Some(stop) = self.downloads.remove(&part) {
@@ -827,6 +827,20 @@ impl Worker {
         });
     }
 
+    async fn sign_out(&mut self) -> Result<()> {
+        // A sign-in that waits for the browser holds the lock.
+        self.signing_in.cancel();
+        let mut login = self.login.lock().await;
+        let confirmed = login.take().map_or_else(Login::locate, Ok)?.sign_out().await?;
+        self.shared.change(|view| {
+            view.connections.remove("chatgpt");
+            if !confirmed {
+                view.notice = Some(SIGN_OUT_NOT_CONFIRMED.into());
+            }
+        });
+        Ok(())
+    }
+
     /// The second press cancels the waiting for the browser.
     fn sign_in(&mut self) {
         self.signing_in.cancel();
@@ -1046,11 +1060,12 @@ fn with_ears<T>(
     work(ears.as_mut().context("no recognizer")?)
 }
 
-/// The light ChatGPT model saves the plan limit. Other services: only if there is no choice.
-fn default_model(kind: Kind, models: &[Model]) -> String {
-    let light = models.iter().find(|m| kind == Kind::ChatGpt && m.id.contains("luna"));
+/// Terra is fast and good with programs, Luna is the next best. Other services: only if there is no choice.
+pub fn default_model(kind: Kind, models: &[Model]) -> String {
+    let known = ["gpt-6.1-terra", "terra", "luna"];
+    let best = known.iter().find_map(|name| models.iter().find(|m| kind == Kind::ChatGpt && m.id.contains(name)));
     let first = models.first().filter(|_| kind == Kind::ChatGpt || models.len() == 1);
-    light.or(first).map(|model| model.id.clone()).unwrap_or_default()
+    best.or(first).map(|model| model.id.clone()).unwrap_or_default()
 }
 
 fn normal(text: &str) -> String {
@@ -1091,8 +1106,10 @@ mod tests {
     #[test]
     fn chooses_a_model_only_when_it_is_clear() {
         let model = |id: &str| Model { id: id.into(), name: id.into() };
-        let many = [model("gpt-6.3-astra"), model("gpt-6-luna")];
-        assert_eq!(default_model(Kind::ChatGpt, &many), "gpt-6-luna");
+        let many = [model("gpt-6.3-astra"), model("gpt-6-luna"), model("gpt-6-terra"), model("gpt-6.1-terra")];
+        assert_eq!(default_model(Kind::ChatGpt, &many), "gpt-6.1-terra");
+        assert_eq!(default_model(Kind::ChatGpt, &many[..3]), "gpt-6-terra");
+        assert_eq!(default_model(Kind::ChatGpt, &many[..2]), "gpt-6-luna");
         assert_eq!(default_model(Kind::Compatible, &many), "");
         assert_eq!(default_model(Kind::Compatible, &many[..1]), "gpt-6.3-astra");
     }

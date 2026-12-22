@@ -6,11 +6,11 @@ use std::time::Instant;
 use anyhow::{Context, Result, bail};
 use tokio_util::sync::CancellationToken;
 
-use glagol::auth::Login;
+use glagol::auth::{Login, SIGN_OUT_NOT_CONFIRMED};
 use glagol::brain::{Access, Brain, Event};
-use glagol::engine::endpoint_of;
+use glagol::engine::{default_model, endpoint_of};
 use glagol::llm::{Client, Endpoint};
-use glagol::settings::{Engine, Settings, Voice};
+use glagol::settings::{Engine, Kind, Settings, Voice};
 use glagol::storage;
 use glagol::tools::Hands;
 use glagol::voice::parts::{Part, Parts};
@@ -47,13 +47,15 @@ async fn run() -> Result<()> {
         Some("voice") => voice().await,
         Some("login") => {
             println!("Открываю браузер. Войди в ChatGPT и разреши доступ, потом вернись сюда.");
-            Login::locate()?.sign_in().await?;
-            println!("Готово, вход выполнен.");
+            let mut login = Login::locate()?;
+            login.sign_in().await?;
+            let model = use_chatgpt(login).await?;
+            println!("Готово, вход выполнен. Отвечает {model}.");
             Ok(())
         }
         Some("logout") => {
-            Login::locate()?.sign_out().await?;
-            println!("Вышел.");
+            let confirmed = Login::locate()?.sign_out().await?;
+            println!("{}", if confirmed { "Вышел." } else { SIGN_OUT_NOT_CONFIRMED });
             Ok(())
         }
         #[cfg(windows)]
@@ -104,6 +106,21 @@ impl Access for Chosen {
         }
         Ok(endpoint)
     }
+}
+
+/// After the sign-in ChatGPT answers at once, without a visit to the window.
+async fn use_chatgpt(login: Login) -> Result<String> {
+    let mut chosen = Chosen::load()?;
+    chosen.login = Some(login);
+    chosen.settings.use_chatgpt();
+    let endpoint = chosen.find().await?;
+    let provider = chosen.settings.providers.iter_mut().find(|p| p.kind == Kind::ChatGpt).context("no provider")?;
+    if provider.model.is_empty() {
+        provider.model = default_model(Kind::ChatGpt, &Client::new()?.models(&endpoint).await?);
+    }
+    let model = provider.model.clone();
+    chosen.settings.save(&storage::data_dir()?)?;
+    Ok(model)
 }
 
 async fn models() -> Result<()> {
