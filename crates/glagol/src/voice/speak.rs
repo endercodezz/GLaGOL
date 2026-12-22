@@ -42,6 +42,8 @@ struct Shared {
     playing: AtomicBool,
     buffer: Mutex<VecDeque<f32>>,
     level: Level,
+    /// What is being said now.
+    said: Mutex<String>,
 }
 
 impl Shared {
@@ -69,6 +71,7 @@ impl Speaker {
             playing: AtomicBool::new(false),
             buffer: Mutex::default(),
             level,
+            said: Mutex::default(),
         });
         let state = shared.clone();
         std::thread::spawn(move || {
@@ -79,6 +82,14 @@ impl Speaker {
     }
 
     pub fn say(&self, text: String, voice: &Voice) {
+        {
+            let mut said = self.shared.said.lock().unwrap_or_else(PoisonError::into_inner);
+            if !self.is_speaking() {
+                said.clear();
+            }
+            said.push_str(&text);
+            said.push(' ');
+        }
         self.shared.waiting.fetch_add(1, Ordering::SeqCst);
         let turn = self.shared.turn.load(Ordering::SeqCst);
         let _ = self.jobs.send(Job::Say(Phrase { text, voice: voice.clone(), turn }));
@@ -92,6 +103,11 @@ impl Speaker {
     pub fn stop(&self) {
         self.shared.turn.fetch_add(1, Ordering::SeqCst);
         self.shared.buffer().clear();
+    }
+
+    /// The microphone hears the speakers too, so its own words must not call the assistant.
+    pub fn is_saying(&self, what: impl Fn(&str) -> bool) -> bool {
+        self.is_speaking() && what(&self.shared.said.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
     pub fn is_speaking(&self) -> bool {

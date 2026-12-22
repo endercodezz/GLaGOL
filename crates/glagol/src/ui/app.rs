@@ -601,7 +601,10 @@ impl eframe::App for Window {
         if self.visible {
             self.place(ctx);
         }
-        let summoned = std::mem::take(&mut self.engine.view().summon);
+        let (summoned, called) = {
+            let mut view = self.engine.view();
+            (std::mem::take(&mut view.summon), std::mem::take(&mut view.called))
+        };
         let (busy, asks, setup) = {
             let mut view = self.engine.view();
             let busy = view.phase != Phase::Idle || view.question.is_some();
@@ -610,7 +613,7 @@ impl eframe::App for Window {
         if setup {
             self.open(ctx, Some(Page::Voice));
         }
-        if (asks || summoned) && !self.visible {
+        if (asks || summoned || called) && !self.visible {
             self.show(ctx, false);
         }
         if busy {

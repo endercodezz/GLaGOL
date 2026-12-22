@@ -6,6 +6,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
@@ -29,10 +30,13 @@ use crate::voice::parts::{Part, Parts};
 use crate::voice::phrases::Phrases;
 use crate::voice::recognize::Recognizer;
 use crate::voice::speak::Speaker;
+use crate::voice::wake::{self, Wake, Wanted};
 
 const CHATGPT_API: &str = "https://api.openai.com/v1";
 /// The speech model takes about 300 MB, so it goes away when nobody talks.
 const KEEP_EARS: Duration = Duration::from_secs(180);
+/// Questions in a row that can be answered without the name. A film in the room must not talk to the model for hours.
+const LISTEN_ON: u8 = 3;
 /// A key held longer than this works as "talk while pressed".
 const HOLD: Duration = Duration::from_millis(400);
 
@@ -63,6 +67,14 @@ pub enum Command {
     TryVoice,
     #[doc(hidden)]
     Heard(u64, Result<Option<Sound>>),
+    /// Somebody said the name.
+    #[doc(hidden)]
+    Called(Listening),
+    #[doc(hidden)]
+    Said(Listening, String),
+    /// The assistant asked something, so the answer needs no name.
+    #[doc(hidden)]
+    ListenOn,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -126,6 +138,12 @@ pub struct View {
     pub ready: Vec<Part>,
     /// The voice settings must be shown: a part is missing.
     pub needs_voice_setup: bool,
+    /// The user called by name: the window must come as after the talk key.
+    pub called: bool,
+    /// The last request was said, not written.
+    pub by_voice: bool,
+    /// Why the name is not heard.
+    pub wake_problem: Option<String>,
 }
 
 struct Shared {
@@ -292,6 +310,11 @@ struct Worker {
     turn: CancellationToken,
     listening: Option<(Listening, Instant)>,
     listening_id: u64,
+    /// The talk key or a question opened the microphone, so the name is not needed.
+    key_listens: Arc<AtomicBool>,
+    /// Nobody asked to speak now, so silence is not a mistake.
+    listens_on: bool,
+    listened_on: u8,
     signing_in: CancellationToken,
     downloads: HashMap<Part, CancellationToken>,
     /// The names in the Start menu.
@@ -302,16 +325,23 @@ struct Worker {
 impl Worker {
     fn new(shared: Arc<Shared>, commands: queue::WeakUnboundedSender<Command>, level: Level) -> Result<Self> {
         let parts = Parts::new(&shared.folder);
-        let (changed, failed) = (shared.clone(), shared.clone());
+        let (changed, failed, silent) = (shared.clone(), shared.clone(), commands.clone());
         let speaker = Speaker::new(
             parts.clone(),
             level.clone(),
             move || {
+                let mut asked = false;
                 changed.change(|view| {
                     if view.phase == Phase::Speaking {
                         view.phase = Phase::Idle;
+                        asked = view.by_voice
+                            && view.settings.answers_to_name
+                            && view.chat.lines.last().is_some_and(|line| line.text.trim_end().ends_with('?'));
                     }
                 });
+                if asked && let Some(commands) = silent.upgrade() {
+                    let _ = commands.send(Command::ListenOn);
+                }
             },
             move |error| failed.fail(&error),
         );
@@ -346,6 +376,9 @@ impl Worker {
             turn: CancellationToken::new(),
             listening: None,
             listening_id: 0,
+            key_listens: Arc::default(),
+            listens_on: false,
+            listened_on: 0,
             signing_in: CancellationToken::new(),
             downloads: HashMap::new(),
             apps: Arc::default(),
@@ -369,6 +402,7 @@ impl Worker {
 
     async fn work(mut self, mut inbox: queue::UnboundedReceiver<Command>) {
         self.read_apps();
+        self.wait_for_name();
         while let Some(command) = inbox.recv().await {
             if let Err(error) = self.obey(command).await {
                 self.shared.fail(&error);
@@ -379,7 +413,10 @@ impl Worker {
 
     async fn obey(&mut self, command: Command) -> Result<()> {
         match command {
-            Command::Ask(text) => self.ask(text.trim()),
+            Command::Ask(text) => {
+                self.shared.view().by_voice = false;
+                self.ask(text.trim());
+            }
             Command::Retry => {
                 let last = {
                     let mut view = self.shared.view();
@@ -391,13 +428,17 @@ impl Worker {
                 }
             }
             Command::Stop => self.stop(),
-            Command::Talk(true) => self.start_listening(),
+            Command::Talk(true) => {
+                (self.listens_on, self.listened_on) = (false, 0);
+                self.start_listening();
+            }
             Command::Talk(false) => {
                 if let Some((listening, start)) = &self.listening {
                     if start.elapsed() > HOLD { listening.finish() } else { listening.hands_free() }
                 }
             }
             Command::ToggleTalk => {
+                (self.listens_on, self.listened_on) = (false, 0);
                 self.start_listening();
                 if let Some((listening, _)) = &self.listening {
                     listening.hands_free();
@@ -406,7 +447,33 @@ impl Worker {
             Command::Heard(id, sound) => {
                 if id == self.listening_id {
                     self.listening = None;
+                    self.key_listens.store(false, Ordering::SeqCst);
                     self.heard(sound).await?;
+                }
+            }
+            Command::Called(listening) => self.called(listening),
+            Command::Said(listening, text) => {
+                if self.listening.as_ref().is_some_and(|(now, _)| now.is(&listening)) {
+                    self.listening = None;
+                    let waiting = self.shared.view().question.is_some();
+                    self.shared.change(|view| {
+                        view.phase = if waiting { Phase::Thinking } else { Phase::Idle };
+                        view.heard.clear();
+                    });
+                    if !text.is_empty() {
+                        self.spoken(&text);
+                    }
+                }
+            }
+            Command::ListenOn => {
+                let is_free = self.listening.is_none() && self.shared.view().phase == Phase::Idle;
+                if is_free && self.listened_on < LISTEN_ON {
+                    self.listens_on = true;
+                    self.listened_on += 1;
+                    self.start_listening();
+                    if let Some((listening, _)) = &self.listening {
+                        listening.hands_free();
+                    }
                 }
             }
             Command::Answer(yes) => {
@@ -506,6 +573,7 @@ impl Worker {
         if let Some((listening, _)) = self.listening.take() {
             listening.cancel();
             self.listening_id += 1;
+            self.key_listens.store(false, Ordering::SeqCst);
         }
     }
 
@@ -671,6 +739,7 @@ impl Worker {
         } else {
             self.stop();
         }
+        self.key_listens.store(true, Ordering::SeqCst);
         self.listening_id += 1;
         let (id, commands) = (self.listening_id, self.commands.clone());
         let words = self.show_words();
@@ -697,6 +766,73 @@ impl Worker {
             let _ = with_ears(&ears, &parts, |_| Ok(()));
         });
         self.forget_ears_later();
+        self.prepare_voice();
+    }
+
+    /// Listens to the microphone all the time, but only for the name and what follows it.
+    fn wait_for_name(&self) {
+        let (shared, speaker, parts) = (self.shared.clone(), self.speaker.clone(), self.parts.clone());
+        let (commands, key_listens) = (self.commands.clone(), self.key_listens.clone());
+        let wanted = move || {
+            if commands.strong_count() == 0 {
+                return Wanted::Never;
+            }
+            let (on, name) = {
+                let view = shared.view();
+                (view.settings.answers_to_name && view.ready.contains(&Part::Ears), view.settings.name.clone())
+            };
+            if !on {
+                Wanted::Off
+            } else if key_listens.load(Ordering::SeqCst)
+                || speaker.is_saying(|text| wake::after_name(text, &name).is_some())
+            {
+                Wanted::Deaf
+            } else {
+                Wanted::Name(name)
+            }
+        };
+        let (ears, shared, commands) = (self.ears.clone(), self.shared.clone(), self.commands.clone());
+        let on = move |event| {
+            let command = match event {
+                wake::Event::Called(listening) => Command::Called(listening),
+                wake::Event::Said(listening, text) => Command::Said(listening, text),
+                wake::Event::Words(words) => {
+                    return shared.change(|view| {
+                        if view.phase == Phase::Listening {
+                            view.heard = words;
+                        }
+                    });
+                }
+                wake::Event::Problem(problem) => return shared.change(|view| view.wake_problem = problem),
+            };
+            if let Some(commands) = commands.upgrade() {
+                let _ = commands.send(command);
+            }
+        };
+        let hear = move |sound| with_ears(&ears, &parts, |ears| ears.text(sound));
+        Wake { level: self.level.clone(), wanted, hear, on }.start();
+    }
+
+    fn called(&mut self, listening: Listening) {
+        // The key was pressed at the same moment.
+        if self.listening.is_some() {
+            listening.cancel();
+            return;
+        }
+        (self.listens_on, self.listened_on) = (false, 0);
+        // While a question waits, the voice answers it, and the work goes on.
+        if self.shared.view().question.is_some() {
+            self.speaker.stop();
+        } else {
+            self.stop();
+        }
+        self.listening = Some((listening, Instant::now()));
+        self.shared.change(|view| {
+            view.called = true;
+            view.phase = Phase::Listening;
+            view.heard.clear();
+            (view.error, view.can_retry, view.notice) = (None, false, None);
+        });
         self.prepare_voice();
     }
 
@@ -731,6 +867,10 @@ impl Worker {
     /// Frees the memory after a while without talking.
     fn forget_ears_later(&self) {
         *self.ears_used.borrow_mut() = Instant::now();
+        // The name must be heard at once.
+        if self.shared.view().settings.answers_to_name {
+            return;
+        }
         let (ears, used) = (self.ears.clone(), self.ears_used.clone());
         spawn_local(async move {
             tokio::time::sleep(KEEP_EARS + Duration::from_secs(1)).await;
@@ -743,10 +883,14 @@ impl Worker {
     async fn heard(&mut self, sound: Result<Option<Sound>>) -> Result<()> {
         let waiting = self.shared.view().question.is_some();
         let rest = if waiting { Phase::Thinking } else { Phase::Idle };
+        let listens_on = self.listens_on;
         let quiet = |shared: &Shared| {
             shared.change(|view| {
                 view.phase = rest;
                 view.heard.clear();
+                if listens_on {
+                    return;
+                }
                 view.notice = Some("Не расслышал, повтори, пожалуйста".into());
             });
         };
@@ -771,10 +915,19 @@ impl Worker {
         });
         self.forget_ears_later();
         let text = text?;
+        // People say the name after pressing the key too.
+        let text = wake::after_name(&text, &self.shared.view().settings.name).filter(|t| !t.is_empty()).unwrap_or(text);
         if text.is_empty() {
             quiet(&self.shared);
-        } else if waiting {
-            match spoken_answer(&text) {
+        } else {
+            self.spoken(&text);
+        }
+        Ok(())
+    }
+
+    fn spoken(&mut self, text: &str) {
+        if self.shared.view().question.is_some() {
+            match spoken_answer(text) {
                 Some(yes) => {
                     self.shared.answer(yes);
                 }
@@ -782,12 +935,12 @@ impl Worker {
                     view.notice = Some(format!("Услышал «{text}». Скажи «да» или «нет»"));
                 }),
             }
-        } else if is_stop(&text) {
+        } else if is_stop(text) {
             self.stop();
         } else {
-            self.ask(&text);
+            self.shared.view().by_voice = true;
+            self.ask(text);
         }
-        Ok(())
     }
 
     fn connect(&self, id: &str) {
