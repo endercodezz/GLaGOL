@@ -25,7 +25,7 @@ impl Gaze {
     pub fn new(ctx: &egui::Context) -> Self {
         #[cfg(windows)]
         let visibility = {
-            let (send, receive) = mpsc::channel();
+            let (send, receive) = mpsc::channel::<bool>();
             let ctx = ctx.clone();
             std::thread::spawn(move || {
                 while let Ok(visible) = receive.recv() {
