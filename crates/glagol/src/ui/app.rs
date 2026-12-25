@@ -598,7 +598,7 @@ impl eframe::App for Window {
         } else if self.starts_hidden {
             ctx.request_repaint();
         }
-        self.gaze.set_visible(self.visible);
+        self.gaze.set_visible(self.visible && !ctx.input(|i| i.viewport().minimized.unwrap_or(false)));
         if self.visible {
             self.place(ctx);
         }

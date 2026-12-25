@@ -1,7 +1,7 @@
 //! The eyes follow the mouse over the whole screen and turn smoothly.
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(windows)]
+use std::sync::mpsc;
 use std::time::Duration;
 
 use eframe::egui::{self, Pos2, Ui, Vec2, vec2};
@@ -16,39 +16,59 @@ const HALFWAY: f32 = 70.0;
 pub struct Gaze {
     shift: Vec2,
     /// Nobody sees the eyes of a hidden window, so the mouse is not watched then.
-    visible: Arc<AtomicBool>,
+    visible: bool,
+    #[cfg(windows)]
+    visibility: mpsc::Sender<bool>,
 }
 
 impl Gaze {
     pub fn new(ctx: &egui::Context) -> Self {
-        let visible = Arc::new(AtomicBool::new(false));
         #[cfg(windows)]
-        {
-            let (ctx, visible) = (ctx.clone(), Arc::downgrade(&visible));
-            // The window gets no events when the mouse is outside, and drawing all the time costs too much.
+        let visibility = {
+            let (send, receive) = mpsc::channel::<bool>();
+            let ctx = ctx.clone();
             std::thread::spawn(move || {
-                let mut last = None;
-                while let Some(visible) = visible.upgrade() {
-                    let is_visible = visible.load(Ordering::Relaxed);
-                    drop(visible);
-                    if is_visible {
+                while let Ok(visible) = receive.recv() {
+                    if !visible {
+                        continue;
+                    }
+                    let mut last = None;
+                    let mut delay = 25;
+                    loop {
                         let now = mouse();
                         if now != last {
                             last = now;
+                            delay = 25;
                             ctx.request_repaint();
+                        } else {
+                            delay = (delay * 2).min(100);
+                        }
+                        match receive.recv_timeout(Duration::from_millis(delay)) {
+                            Ok(false) => break,
+                            Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                            _ => {}
                         }
                     }
-                    std::thread::sleep(Duration::from_millis(if is_visible { 25 } else { 200 }));
                 }
             });
-        }
+            send
+        };
         #[cfg(not(windows))]
         let _ = ctx;
-        Self { shift: Vec2::ZERO, visible }
+        Self {
+            shift: Vec2::ZERO,
+            visible: false,
+            #[cfg(windows)]
+            visibility,
+        }
     }
 
-    pub fn set_visible(&self, visible: bool) {
-        self.visible.store(visible, Ordering::Relaxed);
+    pub fn set_visible(&mut self, visible: bool) {
+        if self.visible != visible {
+            self.visible = visible;
+            #[cfg(windows)]
+            let _ = self.visibility.send(visible);
+        }
     }
 
     /// Where the eyes are now, in parts of the radius of the sphere.
@@ -85,10 +105,15 @@ fn place(ctx: &egui::Context) -> Option<Pos2> {
         let corner = ctx.input(|input| input.viewport().inner_rect)?.min;
         let (x, y) = mouse()?;
         let scale = ctx.pixels_per_point();
-        Some((egui::pos2(x as f32, y as f32) / scale - corner).to_pos2())
+        Some(relative(x, y, corner, scale))
     }
     #[cfg(not(windows))]
     ctx.input(|input| input.pointer.latest_pos())
+}
+
+#[cfg(any(windows, test))]
+fn relative(x: i32, y: i32, corner: Pos2, scale: f32) -> Pos2 {
+    (egui::pos2(x as f32, y as f32) / scale - corner).to_pos2()
 }
 
 /// In real pixels of the screen. Nothing while the screen is locked.
@@ -102,6 +127,13 @@ fn mouse() -> Option<(i32, i32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn uses_the_window_scale_even_across_the_screen_boundary() {
+        let corner = egui::pos2(-800.0, -100.0);
+        assert_eq!(relative(-1230, -120, corner, 1.5), egui::pos2(-20.0, 20.0));
+        assert_eq!(relative(300, 150, corner, 1.5), egui::pos2(1000.0, 200.0));
+    }
 
     #[test]
     fn the_eyes_turn_without_jumps_and_arrive() {
