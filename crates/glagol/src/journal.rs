@@ -12,11 +12,7 @@ use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Local, NaiveDate};
 use serde::Serialize;
 
-use crate::safety::{clean, is_secret_field};
-
 const KEEP_DAYS: i64 = 60;
-const REQUEST_LIMIT: usize = 200;
-const NAME_LIMIT: usize = 40;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -61,7 +57,7 @@ fn is_zero(number: &u64) -> bool {
 pub struct Record {
     pub at: DateTime<Local>,
     pub version: &'static str,
-    pub request: String,
+    pub request_chars: usize,
     pub by: By,
     /// Turning the sound into words after the end of speech.
     pub hearing_ms: Option<u64>,
@@ -84,7 +80,7 @@ impl Record {
         Self {
             at: Local::now(),
             version: env!("CARGO_PKG_VERSION"),
-            request: private(request),
+            request_chars: request.chars().count(),
             by,
             hearing_ms: None,
             model: String::new(),
@@ -199,79 +195,18 @@ impl Journal {
     }
 }
 
-/// The name of a button is useful, the text of a message is not ours. Only the beginning
-/// of an error is written by this program, names from windows come after it.
+/// Errors from services and desktop applications can include arbitrary private text.
 pub fn reason(error: &anyhow::Error) -> String {
-    let text = error.to_string();
-    let own = text.split(['«', '"', ':', '(', '.', '\n']).next().unwrap_or_default();
-    private(&clean(own, 80))
-}
-
-pub fn name(text: &str) -> String {
-    private(&clean(text, NAME_LIMIT))
-}
-
-/// Words after which people say what to write to somebody.
-const MESSAGES: [&str; 10] =
-    ["напиши", "напишите", "отправь", "ответь", "передай", "сообщи", "введи", "напечатай", "запиши", "допиши"];
-
-/// Leaves what the request is about and hides what looks personal.
-pub fn private(text: &str) -> String {
-    if is_secret_field(text) {
-        return "‹скрыто›".into();
+    if let Some(io) = error.downcast_ref::<std::io::Error>() {
+        return format!("io_{:?}", io.kind());
     }
-    let line = clean(text, usize::MAX);
-    let words: Vec<&str> = line.split(' ').collect();
-    let mut shown: Vec<String> = Vec::new();
-    let mut at = 0;
-    while at < words.len() {
-        let word = words[at];
-        // A phone or a card is often said in several parts.
-        let is_part =
-            |word: &str| word.contains(|c: char| c.is_ascii_digit()) && !word.contains(|c: char| c.is_alphabetic());
-        let parts = words[at..].iter().take_while(|word| is_part(word)).count();
-        let digits = words[at..at + parts].iter().flat_map(|word| word.chars()).filter(char::is_ascii_digit).count();
-        if digits >= 5 {
-            shown.push("‹номер›".into());
-            at += parts;
-            continue;
+    if let Some(http) = error.downcast_ref::<reqwest::Error>() {
+        if let Some(status) = http.status() {
+            return format!("http_{}", status.as_u16());
         }
-        at += 1;
-        let has_digit = word.contains(|c: char| c.is_ascii_digit());
-        if word.contains('@') {
-            shown.push("‹адрес›".into());
-        } else if word.contains("://") || word.starts_with("www.") {
-            shown.push("‹ссылка›".into());
-        } else if word.chars().count() > 30 || (has_digit && word.chars().count() > 15) {
-            shown.push("‹код›".into());
-        } else {
-            shown.push(word.into());
-        }
-        let bare = word.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
-        if MESSAGES.contains(&bare.as_str()) {
-            // "Напиши Маше, что я опоздаю": to whom is enough.
-            let rest = &words[at..];
-            let start =
-                |word: &&str| ["что", "чтобы", "текст", "сообщение"].contains(word) || word.starts_with(['«', '"']);
-            let named = rest.iter().take(3).position(|word| start(word) || word.ends_with([',', ':']));
-            let keep = named.map_or(2, |place| place + usize::from(!start(&rest[place]))).min(rest.len());
-            shown.extend(rest[..keep].iter().map(|word| private_word(word)));
-            let hidden = rest[keep..].join(" ").chars().count();
-            if hidden > 0 {
-                shown.push(format!("‹{hidden} симв.›"));
-            }
-            break;
-        }
+        return if http.is_timeout() { "timeout" } else { "network" }.into();
     }
-    clean(&shown.join(" "), REQUEST_LIMIT)
-}
-
-fn private_word(word: &str) -> String {
-    if word.contains('@') || word.chars().filter(char::is_ascii_digit).count() >= 5 {
-        "‹скрыто›".into()
-    } else {
-        word.into()
-    }
+    "failed".into()
 }
 
 #[cfg(test)]
@@ -280,29 +215,11 @@ mod tests {
     use crate::storage::testing::Folder;
 
     #[test]
-    fn hides_what_is_personal_and_keeps_what_was_wanted() {
-        for (said, kept) in [
-            ("Открой Spotify и сделай потише", "Открой Spotify и сделай потише"),
-            ("засеки 5 минут", "засеки 5 минут"),
-            ("Напиши Маше, что я опоздаю", "Напиши Маше, ‹13 симв.›"),
-            ("открой телеграм и напиши маме что всё хорошо", "открой телеграм и напиши маме ‹14 симв.›"),
-            ("ответь «да, приду»", "ответь ‹11 симв.›"),
-            ("позвони +7 900 123-45-67 сейчас", "позвони ‹номер› сейчас"),
-            ("найди 4276 1234 5678 9012", "найди ‹номер›"),
-            ("письмо для ivan@example.com", "письмо для ‹адрес›"),
-            ("открой https://bank.example/private?id=1", "открой ‹ссылка›"),
-            ("мой пароль hunter2", "‹скрыто›"),
-            ("ключ sk-abcdef1234567890abcd", "ключ ‹код›"),
-        ] {
-            assert_eq!(private(said), kept);
-        }
-    }
-
-    #[test]
-    fn a_reason_has_no_names_from_windows() {
-        let error = anyhow::anyhow!("программы «Тайный проект» нет в меню «Пуск». Есть: Дневник");
-        assert_eq!(reason(&error), "программы");
-        assert_eq!(reason(&anyhow::anyhow!("окно не отвечает")), "окно не отвечает");
+    fn neither_requests_nor_external_errors_supply_journal_text() {
+        let mut record = Record::new("введи пример", By::Typing);
+        record.why = Some(reason(&anyhow::anyhow!("пример")));
+        assert_eq!(record.request_chars, 12);
+        assert!(!serde_json::to_string(&record).unwrap().contains("пример"));
     }
 
     #[test]

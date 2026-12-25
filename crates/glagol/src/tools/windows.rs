@@ -24,7 +24,6 @@ use super::{About, Output};
 use crate::apps;
 use crate::desktop::place;
 use crate::desktop::{Confirm, Desktop, Window, windows};
-use crate::journal;
 use crate::llm::ToolSpec;
 use crate::reflex::{closest, closest_in_any_case};
 use crate::safety::is_risky_name;
@@ -500,26 +499,16 @@ impl WindowsTools {
         let window = window.or_else(|| desktop?.window_of(element?));
         let process = window.and_then(|id| windows().into_iter().find(|window| window.id == id)).map(|w| w.process);
         let thing = element.and_then(|id| desktop?.thing(id)).unwrap_or_default();
-        let (app, thing) = match name {
-            "open_app" | "close_app" | "press_in_app" => (journal::name(text("app")), String::new()),
-            "arrange_app" => (journal::name(text("app")), format!("{} {}", text("place"), text("screen"))),
-            "scroll_app" => (journal::name(text("app")), arguments["notches"].to_string()),
-            "open_link" => {
-                let url = reqwest::Url::parse(text("url")).ok();
-                (String::new(), url.and_then(|url| url.host_str().map(str::to_owned)).unwrap_or_default())
+        let thing = match name {
+            "find_in_window" => length("text"),
+            "set_text" => format!("{thing}, {}", length("text")),
+            "arrange_app" | "arrange_window" => {
+                place::PLACES.iter().find(|&&place| place == text("place")).copied().unwrap_or_default().into()
             }
-            "media" => (String::new(), text("action").into()),
-            "set_volume" => (String::new(), format!("{} %", arguments["percent"])),
-            "find_in_window" => (String::new(), length("text")),
-            "set_text" => (String::new(), format!("{thing}, {}", length("text"))),
-            "press_key" => (String::new(), format!("{thing}, {}", journal::name(text("key")))),
-            "shortcut" => (String::new(), journal::name(text("keys"))),
-            "arrange_window" => (String::new(), format!("{}, монитор {}", text("place"), arguments["monitor"])),
-            "click" => (String::new(), format!("{} {}×{}", text("button"), arguments["x"], arguments["y"])),
-            "scroll" => (String::new(), arguments["notches"].to_string()),
-            _ => (String::new(), thing),
+            "scroll" | "scroll_app" => arguments["notches"].as_i64().map(|n| n.to_string()).unwrap_or_default(),
+            _ => thing,
         };
-        About { app: if app.is_empty() { process.unwrap_or_default() } else { app }, thing }
+        About { app: process.unwrap_or_default(), thing }
     }
 
     pub fn call(&mut self, name: &str, arguments: &Value, confirm: Confirm) -> Result<Output> {
