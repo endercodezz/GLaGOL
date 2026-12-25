@@ -232,7 +232,11 @@ impl Hands {
         self.jobs.send(job).ok().context("tools are not available")?;
         let Done { result, about, asked } = answer.await.context("the tool failed")?;
         self.journal.step(Step {
-            tool: name.into(),
+            tool: if self.specs.iter().any(|spec| spec.name == name) || by_user {
+                name.into()
+            } else {
+                "unknown".into()
+            },
             app: about.app,
             about: about.thing,
             ms: journal::ms(start.elapsed()),
