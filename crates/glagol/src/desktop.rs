@@ -6,6 +6,7 @@ mod keys;
 mod mouse;
 pub mod place;
 mod pointer;
+mod sequence;
 mod sight;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -399,7 +400,7 @@ impl Desktop {
             bail!("«{label}» сейчас недоступно");
         }
         let done = if lies_about_actions(HWND(window as _), known.kind) { Ok(false) } else { activate(element) };
-        let result = done.and_then(|done| if done { Ok(()) } else { click_middle(window, element) });
+        let result = done.and_then(|done| if done { Ok(()) } else { click_middle(window, element, "left") });
         if risky {
             self.typed.remove(&window);
         }
@@ -795,7 +796,7 @@ fn activate(element: &IUIAutomationElement) -> Result<bool> {
 }
 
 /// For an element that has no action of its own.
-fn click_middle(window: isize, element: &IUIAutomationElement) -> Result<()> {
+fn click_middle(window: isize, element: &IUIAutomationElement, button: &str) -> Result<()> {
     let area = unsafe { element.CurrentBoundingRectangle() }?;
     if area.right <= area.left || area.bottom <= area.top {
         bail!("этот элемент нельзя нажать");
@@ -807,7 +808,7 @@ fn click_middle(window: isize, element: &IUIAutomationElement) -> Result<()> {
     if !is_inside && menu_at(HWND(window as _), middle).is_none() {
         bail!("этого не видно в окне, сначала прокрути к нему");
     }
-    mouse::click(HWND(window as _), middle, "left")
+    mouse::click(HWND(window as _), middle, button)
 }
 
 /// These only hold other elements and do not say what a click does.

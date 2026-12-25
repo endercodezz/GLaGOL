@@ -130,7 +130,9 @@ fn work(queue: &mpsc::Receiver<Job>, mut confirm: Confirm, moves: windows::Moves
                     };
                     // Before the action: after it the button can be gone.
                     let about = tools.about(&name, &arguments);
-                    let result = if by_user {
+                    let result = if name == "sequence" {
+                        tools.named_step(&arguments, &stop, &mut ask).map(Output::from)
+                    } else if by_user {
                         tools.call_for_user(&name, &arguments, &mut ask).map(Output::from)
                     } else {
                         tools.call(&name, &arguments, &mut ask)
@@ -155,6 +157,7 @@ impl Tools for Hands {
             "list_windows" => "Смотрю, что открыто".into(),
             "read_window" => "Читаю окно".into(),
             "find_in_window" => format!("Ищу «{}»", text("text")),
+            "sequence" => "Выполняю шаги в окне".into(),
             "press" => "Нажимаю".into(),
             "click" => format!("Нажимаю «{}»", text("what")),
             "look_at_window" => "Смотрю на окно".into(),
@@ -172,7 +175,19 @@ impl Tools for Hands {
     }
 
     async fn call(&mut self, name: &str, arguments: &Value) -> Result<Output> {
-        self.send(name, arguments, false).await
+        if name != "sequence" {
+            return self.send(name, arguments, false).await;
+        }
+        let steps = arguments["steps"].as_array().context("нет шагов")?;
+        anyhow::ensure!((1..=12).contains(&steps.len()), "нужно от 1 до 12 шагов");
+        // Each job has its own stop token, confirmation and journal entry. Brain takes one look at the end.
+        for (index, step) in steps.iter().enumerate() {
+            let args = serde_json::json!({"window": arguments["window"], "step": step});
+            self.send(name, &args, false)
+                .await
+                .with_context(|| format!("выполнено {index} из {}, остановка на шаге {}", steps.len(), index + 1))?;
+        }
+        Ok(format!("Выполнено шагов: {}", steps.len()).into())
     }
 
     fn around(&self) -> Option<String> {
