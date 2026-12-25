@@ -166,7 +166,9 @@ fn wishes(phrases: &Phrases, command: &Command, found: Found, about: &Situation)
             let place = place(&found.place);
             // "Верни обратно окно" is about the window that was moved, not about the one in front.
             let window = match found.window {
-                Some(Target::Front) | None if place == "back" => Target::Last,
+                Some(Target::Front) | None if matches!(place.as_str(), "back" | "correct" | "repeat" | "another") => {
+                    Target::Last
+                }
                 window => window.unwrap_or(Target::Front),
             };
             Wish::Arrange { window, screen: found.screen, place }
@@ -423,6 +425,16 @@ mod tests {
         for text in ["перенеси обратно окно.", "верни его обратно", "верни как было", "перенеси его назад"]
         {
             assert_eq!(ask(text), arrange(Target::Last, "", "back"), "{text}");
+        }
+        assert_eq!(ask("а теперь Spotify туда же"), arrange(named("spotify"), "", "there"));
+        for (phrase, place) in [
+            ("обратно", "back"),
+            ("отмени", "back"),
+            ("нет, на другой", "correct"),
+            ("ещё раз", "repeat"),
+            ("и другое тоже", "another"),
+        ] {
+            assert_eq!(ask(phrase), arrange(Target::Last, "", place), "{phrase}");
         }
         assert_eq!(ask("верни музыку"), Some(vec![Wish::Media(Media::Play)]));
         assert_eq!(ask("сверни его"), arrange(Target::Last, "", "minimize"));

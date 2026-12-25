@@ -1,6 +1,8 @@
 //! Tools for Windows.
 
+use std::collections::VecDeque;
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
@@ -38,6 +40,45 @@ pub struct WindowsTools {
     /// That action was made by a picture, so a new one is needed.
     by_picture: bool,
     last: Option<Last>,
+    moves: Moves,
+}
+
+#[derive(Clone)]
+struct Movement {
+    window: isize,
+    from: usize,
+    to: usize,
+    place: String,
+}
+
+#[derive(Clone, Default)]
+pub(super) struct Moves(Arc<Mutex<VecDeque<Movement>>>);
+
+impl Moves {
+    fn remember(&self, movement: Movement) {
+        let mut moves = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        moves.push_front(movement);
+        moves.truncate(5);
+    }
+
+    fn destination(&self) -> Result<Movement> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .find(|m| !matches!(m.place.as_str(), "back" | "minimize" | "front"))
+            .cloned()
+            .context("неизвестно, куда переносить")
+    }
+
+    pub(super) fn summary(&self) -> String {
+        let moves = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        moves
+            .iter()
+            .rev()
+            .map(|m| format!(". Окно {} ({}): монитор {} → {}", m.window, m.place, m.from, m.to))
+            .collect()
+    }
 }
 
 /// What "его" means.
@@ -385,6 +426,34 @@ fn close_app(app: &str) -> Result<String> {
 }
 
 impl WindowsTools {
+    pub(super) fn with_moves(moves: Moves) -> Self {
+        Self { moves, ..Self::default() }
+    }
+
+    fn arrange(&mut self, window: isize, monitor: usize, place: &str) -> Result<String> {
+        let from = place::monitor_of(window).unwrap_or(1);
+        let done = self.desktop()?.arrange(window, monitor, place)?;
+        let to = place::monitor_of(window).unwrap_or(1);
+        if monitor != 0 && monitor != to && place != "back" {
+            bail!("окно не оказалось на нужном мониторе");
+        }
+        if !done.starts_with(place::ALREADY) && place != "front" {
+            self.moves.remember(Movement { window, from, to, place: place.into() });
+        }
+        Ok(done)
+    }
+
+    fn another(&self, previous: isize) -> Result<isize> {
+        let open = windows();
+        let process = &open.iter().find(|w| w.id == previous).context("прежнего окна нет")?.process;
+        let mut other = open.iter().filter(|w| w.id != previous && &w.process == process);
+        let window = other.next().context("второго окна нет")?;
+        if other.next().is_some() {
+            bail!("у программы несколько других окон");
+        }
+        Ok(window.id)
+    }
+
     fn desktop(&mut self) -> Result<&mut Desktop> {
         if self.desktop.is_none() {
             self.desktop = Some(Desktop::new()?);
@@ -394,6 +463,9 @@ impl WindowsTools {
 
     pub fn new_dialog(&mut self) {
         self.has_read = false;
+        self.last = None;
+        self.acted = None;
+        self.moves.0.lock().unwrap_or_else(PoisonError::into_inner).clear();
         if let Some(desktop) = &mut self.desktop {
             desktop.forget_trust();
         }
@@ -409,10 +481,26 @@ impl WindowsTools {
             }
             ("open_link", _, Some(url)) => open_link(url, false, confirm),
             ("arrange_app", app, _) => {
-                let window = self.window_for(app, arguments["last"] == true)?;
-                let monitor = place::monitor_called(window, arguments["screen"].as_str().unwrap_or_default())?;
-                let place = arguments["place"].as_str().context("place is missing")?;
-                let done = self.desktop()?.arrange(window, monitor, place)?;
+                let requested = arguments["place"].as_str().context("place is missing")?;
+                let screen = arguments["screen"].as_str().unwrap_or_default();
+                let (window, monitor, place) = match requested {
+                    "there" | "repeat" | "another" | "correct" => {
+                        let previous = self.moves.destination()?;
+                        let window = match requested {
+                            "there" => self.window_for(app, arguments["last"] == true)?,
+                            "another" => self.another(previous.window)?,
+                            _ => previous.window,
+                        };
+                        let to =
+                            if requested == "correct" { place::monitor_called(window, "other")? } else { previous.to };
+                        (window, to, previous.place)
+                    }
+                    _ => {
+                        let window = self.window_for(app, arguments["last"] == true)?;
+                        (window, place::monitor_called(window, screen)?, requested.to_owned())
+                    }
+                };
+                let done = self.arrange(window, monitor, &place)?;
                 // Whoever moves a window wants to see it.
                 if place != "minimize" {
                     place::raise(HWND(window as _))?;
@@ -566,7 +654,7 @@ impl WindowsTools {
                 Ok(done)
             }
             "arrange_window" => {
-                self.desktop()?.arrange(number(arguments, "window")?, number(arguments, "monitor")?, text("place")?)
+                self.arrange(number(arguments, "window")?, number(arguments, "monitor")?, text("place")?)
             }
             "click" | "scroll" | "shortcut" => {
                 let window = number(arguments, "window")?;
@@ -614,6 +702,19 @@ impl WindowsTools {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn undo_preserves_the_destination_only_in_this_dialog() {
+        let mut tools = WindowsTools::default();
+        let moves = tools.moves.clone();
+        assert!(moves.destination().is_err());
+        moves.remember(Movement { window: 10, from: 1, to: 2, place: "same".into() });
+        moves.remember(Movement { window: 10, from: 2, to: 1, place: "back".into() });
+        assert_eq!(moves.destination().unwrap().to, 2);
+        assert!(moves.summary().contains("2 → 1"));
+        tools.new_dialog();
+        assert!(moves.destination().is_err() && moves.summary().is_empty());
+    }
 
     #[test]
     fn refuses_programs_outside_the_start_menu() {

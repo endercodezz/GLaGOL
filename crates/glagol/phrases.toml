@@ -287,11 +287,32 @@ say = ["(open) {window} (above)", "(carry) {window} (above)", "(put) {window} (a
 do = "arrange"
 place = "back"
 say = [
+  "(back)", "отмени", "отмени перенос",
   "(carry) [{window}] (back) [{window}]",
   "(put) {window} (back)",
   "(return) (back) [{window}]",
   "(return) {window} [(back)]",
 ]
+
+[[commands]]
+do = "arrange"
+place = "another"
+say = ["и другое тоже", "и второе тоже"]
+
+[[commands]]
+do = "arrange"
+place = "there"
+say = ["[а] теперь {window} туда же", "и {window} туда же", "{window} туда же", "и {window} тоже"]
+
+[[commands]]
+do = "arrange"
+place = "repeat"
+say = ["ещё раз", "повтори перенос"]
+
+[[commands]]
+do = "arrange"
+place = "correct"
+say = ["нет на другой [(monitor)]"]
 
 [[commands]]
 do = "arrange"
