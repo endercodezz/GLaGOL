@@ -337,8 +337,9 @@ mod tests {
 
     #[tokio::test]
     async fn four_named_steps_take_two_responses() {
-        let arguments = json!({"window": 1, "steps": ["one", "two", "three", "four"].map(|name|
-            json!({"action":"press","name":name,"kind":"кнопка","position":"unique","value":""}))});
+        let steps = ["one", "two", "three", "four"]
+            .map(|name| json!({"action":"press","name":name,"kind":"кнопка","position":"unique","value":""}));
+        let arguments = json!({"window": 1, "steps": steps});
         let call = json!({"index":0,"id":"chain","function":{"name":"sequence","arguments":arguments.to_string()}});
         let delta = json!({"choices":[{"delta":{"tool_calls":[call]},"finish_reason":"tool_calls"}]});
         let (base, server) = serve(vec![(200, events(&[delta])), says("Готово")]).await;
