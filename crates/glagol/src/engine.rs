@@ -1537,7 +1537,8 @@ mod tests {
                 (&lines[0]["end"], &lines[0]["model"], &lines[0]["by"]),
                 (&"done".into(), &"".into(), &"typing".into())
             );
-            assert_eq!(lines[0]["request"], "Сколько будет 12 на 7?");
+            assert_eq!(lines[0]["request_chars"], "Сколько будет 12 на 7?".chars().count());
+            assert!(!journal().contains("Сколько будет"));
             assert_eq!(lines[2]["end"], "failed");
             assert!(!journal().contains("Получается"), "answers are not written");
             settings.journal = false;
