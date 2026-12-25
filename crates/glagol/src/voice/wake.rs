@@ -122,10 +122,30 @@ impl<W: Fn() -> Wanted, H: FnMut(Sound) -> Result<String>, E: Fn(Event)> Wake<W,
     fn request(&mut self, chunks: &Chunks, ear: &mut Ear, name: &str) -> Result<()> {
         let listening = Listening::hands_free_from_start();
         (self.on)(Event::Called(listening.clone()));
+        let mut result = self.collect(chunks, ear, name, &listening);
+        self.level.set(0.0);
+        // Always release the engine, including on microphone and recognition errors.
+        let words = match &mut result {
+            Ok(words) if listening.state() != CANCEL && self.enabled(name) => std::mem::take(words),
+            _ => {
+                listening.cancel();
+                String::new()
+            }
+        };
+        (self.on)(Event::Said(listening, words));
+        result.map(|_| ())
+    }
+
+    fn enabled(&self, name: &str) -> bool {
+        matches!((self.wanted)(), Wanted::Name(current) if current == name)
+    }
+
+    fn collect(&mut self, chunks: &Chunks, ear: &mut Ear, name: &str, listening: &Listening) -> Result<String> {
         let (mut words, mut fresh, mut same, mut waited) = (String::new(), STEP, 0, 0);
         loop {
             let state = listening.state();
-            if state == CANCEL {
+            if state == CANCEL || !self.enabled(name) {
+                listening.cancel();
                 break;
             }
             let quiet = if words.is_empty() { waited > PATIENCE } else { ear.silence > PAUSE || same > SAME };
@@ -151,10 +171,7 @@ impl<W: Fn() -> Wanted, H: FnMut(Sound) -> Result<String>, E: Fn(Event)> Wake<W,
                 }
             }
         }
-        self.level.set(0.0);
-        // Even a cancelled request ends, so the other side never waits.
-        (self.on)(Event::Said(listening, words));
-        Ok(())
+        Ok(words)
     }
 
     /// With more words around it the name can sound different. Then what was heard before stays.
@@ -340,6 +357,32 @@ mod tests {
         assert_eq!(play(&[(20.0, 0.002)], &["Говорун"]), (vec![], 0));
         let (events, asked) = play(&[(1.0, 0.002), (2.0, 0.3), (3.0, 0.002)], &["просто разговор"]);
         assert!(events.is_empty() && (3..8).contains(&asked), "{events:?} {asked}");
+    }
+
+    #[test]
+    fn disabling_or_losing_the_microphone_releases_the_engine() {
+        for disable in [false, true] {
+            let enabled = std::cell::Cell::new(true);
+            let ended = std::cell::Cell::new(false);
+            let mut wake = Wake {
+                level: Level::default(),
+                wanted: || if enabled.get() { Wanted::Name("Имя".into()) } else { Wanted::Off },
+                hear: |_| panic!("no more recognition"),
+                on: |event| match event {
+                    Event::Called(_) => enabled.set(!disable),
+                    Event::Said(listening, words) => {
+                        assert_eq!(listening.state(), CANCEL);
+                        assert!(words.is_empty());
+                        ended.set(true);
+                    }
+                    _ => panic!("unexpected event"),
+                },
+            };
+            let (sender, chunks) = mpsc::channel();
+            drop(sender);
+            assert_eq!(wake.request(&chunks, &mut Ear::new(16000), "Имя").is_ok(), disable);
+            assert!(ended.get());
+        }
     }
 
     #[test]

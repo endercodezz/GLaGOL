@@ -475,6 +475,9 @@ impl Worker {
                         view.phase = if waiting { Phase::Thinking } else { Phase::Idle };
                         view.heard.clear();
                     });
+                    if listening.cancelled() || !self.shared.view().settings.answers_to_name {
+                        return Ok(());
+                    }
                     if text.is_empty() {
                         // Somebody only mentioned the name, or it was misheard: worth knowing how often.
                         if self.shared.view().settings.journal {
