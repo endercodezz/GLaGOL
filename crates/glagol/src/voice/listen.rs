@@ -57,6 +57,10 @@ impl Listening {
         self.0.store(FINISH, Ordering::Relaxed);
     }
 
+    pub fn cancelled(&self) -> bool {
+        self.state() == CANCEL
+    }
+
     pub fn cancel(&self) {
         self.0.store(CANCEL, Ordering::Relaxed);
     }
