@@ -211,7 +211,16 @@ impl<T: Tools> Brain<T> {
             if calls.is_empty() {
                 return Ok(());
             }
+            let mut stopped = false;
             for call in calls {
+                if stopped {
+                    self.history.push(Message::Tool {
+                        call: call.id,
+                        output: "Пропущено после остановки цепочки".into(),
+                        picture: None,
+                    });
+                    continue;
+                }
                 let result =
                     match serde_json::from_str::<Value>(&call.arguments).context("arguments are not valid JSON") {
                         Ok(arguments) => {
@@ -222,6 +231,7 @@ impl<T: Tools> Brain<T> {
                         }
                         Err(error) => Err(error),
                     };
+                stopped = call.name == "sequence" && result.is_err();
                 let output = result.unwrap_or_else(|error| format!("error: {error:#}").into());
                 if output.picture.is_some() {
                     self.drop_pictures();
@@ -323,6 +333,23 @@ mod tests {
         assert_eq!(brain.tools.called, [("open_app".to_string(), json!({"app": "notepad"}))]);
         let sent = &server.await.unwrap()[1].1["messages"];
         assert_eq!(sent[3], json!({"role":"tool","tool_call_id":"c1","content":"done"}));
+    }
+
+    #[tokio::test]
+    async fn four_named_steps_take_two_responses() {
+        let arguments = json!({"window": 1, "steps": ["one", "two", "three", "four"].map(|name|
+            json!({"action":"press","name":name,"kind":"кнопка","position":"unique","value":""}))});
+        let call = json!({"index":0,"id":"chain","function":{"name":"sequence","arguments":arguments.to_string()}});
+        let delta = json!({"choices":[{"delta":{"tool_calls":[call]},"finish_reason":"tool_calls"}]});
+        let (base, server) = serve(vec![(200, events(&[delta])), says("Готово")]).await;
+        let mut brain = brain();
+        brain.tools.specs[0].name = "sequence";
+        brain.tools.view = Some("окно после действий".to_owned().into());
+        ask(&mut brain, &base, "нажми четыре кнопки").await.0.unwrap();
+        assert_eq!(brain.tools.called, [("sequence".to_owned(), arguments)]);
+        let requests = server.await.unwrap();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(requests[1].1["messages"][3]["content"], "done\n\nокно после действий");
     }
 
     #[tokio::test]

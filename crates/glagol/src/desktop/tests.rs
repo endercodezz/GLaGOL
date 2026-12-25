@@ -384,6 +384,39 @@ fn does_what_the_user_says_with_windows() {
     wait_text(&mut Desktop::new().unwrap(), window, "status: pressed");
 }
 
+#[tokio::test]
+#[ignore = "opens a window"]
+async fn a_sequence_looks_once_and_stops_at_a_refusal() {
+    use crate::tools::{Hands, Tools};
+    use serde_json::json;
+    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/src/desktop/fixture.ps1");
+    let fixture = Fixture(
+        Command::new("powershell").args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script]).spawn().unwrap(),
+    );
+    let window = wait_for(&format!("GLaGOL test {}", fixture.0.id()));
+    let mut hands = Hands::new(Box::new(|question, _| {
+        assert!(question.contains("Delete all"));
+        false
+    }));
+    let step = |action: &str, name: &str, value: &str| {
+        json!({
+            "action":action, "name":name, "kind":"", "position":"unique", "value":value
+        })
+    };
+    let toggle = step("press", "Option", "");
+    let plan = json!({"window":window,"steps":[step("wait", "Press me", ""), step("press","Press me",""),
+        step("set_text","Empty field","пример"), toggle]});
+    hands.call("sequence", &plan).await.unwrap();
+    let view = hands.look().await.unwrap().text;
+    assert!(view.contains("status: pressed") && view.contains("пример") && view.contains("«Option», включено"));
+    assert!(hands.look().await.is_none());
+    let refused = json!({"window":window,"steps":[step("press","Delete all",""), toggle]});
+    let error = hands.call("sequence", &refused).await.unwrap_err();
+    assert!(format!("{error:#}").contains("не разрешил"));
+    let view = hands.look().await.unwrap().text;
+    assert!(view.contains("status: pressed") && view.contains("«Option», включено"));
+}
+
 /// "Нажми правой кнопкой, а потом «Переслать»".
 #[test]
 #[ignore = "opens a window"]

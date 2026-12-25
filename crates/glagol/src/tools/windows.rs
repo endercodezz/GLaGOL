@@ -212,6 +212,21 @@ pub fn specs() -> Vec<ToolSpec> {
             json!({}),
         ),
         tool(
+            "sequence",
+            "Run 1–12 ordered steps in one window. Each waits for a visible match. Stops on error. Use alone.",
+            json!({ "window": window, "steps": { "type":"array", "items":{
+                "type":"object", "additionalProperties":false,
+                "required":["action","kind","name","position","value"],
+                "properties":{
+                    "action":{"type":"string","enum":["press","right","set_text","press_key","wait"]},
+                    "kind":{"type":"string","description":"Russian role, e.g. строка, кнопка, поле, пункт меню. Empty for any."},
+                    "name":{"type":"string","description":"Exact label, case insensitive. Empty for any of the specified kind."},
+                    "position":{"type":"string","enum":["unique","first","last"]},
+                    "value":{"type":"string","description":"Text or key for set_text or press_key, otherwise empty."}
+                }
+            }}}),
+        ),
+        tool(
             "read_window",
             "Read a window as text. Elements you can act on have numbers. After your actions the window is shown \
              by itself with new numbers, so read it again only if it was still loading.",
@@ -520,6 +535,21 @@ impl WindowsTools {
             _ => (String::new(), thing),
         };
         About { app: if app.is_empty() { process.unwrap_or_default() } else { app }, thing }
+    }
+
+    pub(super) fn named_step(
+        &mut self,
+        arguments: &Value,
+        stop: &tokio_util::sync::CancellationToken,
+        confirm: Confirm,
+    ) -> Result<String> {
+        let window = number(arguments, "window")?;
+        self.has_read = true;
+        (self.acted, self.by_picture) = (Some(window), false);
+        let step = serde_json::from_value(arguments["step"].clone())?;
+        let done = self.desktop()?.named_step(window, &step, stop, confirm)?;
+        self.last = Some(Last::Window(window));
+        Ok(done)
     }
 
     pub fn call(&mut self, name: &str, arguments: &Value, confirm: Confirm) -> Result<Output> {
