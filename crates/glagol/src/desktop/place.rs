@@ -34,6 +34,7 @@ impl Spot {
     }
 
     pub fn put_back(self, window: HWND) -> Result<String> {
+        let before = Self::of(window);
         let area = self.area;
         let handle = unsafe { MonitorFromRect(&area, MONITOR_DEFAULTTONEAREST) };
         let monitor = monitors().iter().position(|monitor| monitor.handle == handle).context("этого монитора нет")?;
@@ -42,6 +43,13 @@ impl Spot {
             let (width, height) = (area.right - area.left, area.bottom - area.top);
             unsafe { SetWindowPos(window, None, area.left, area.top, width, height, SWP_NOZORDER | SWP_NOACTIVATE) }
                 .context("окно не даёт себя двигать")?;
+        }
+        let actual = Self::of(window);
+        if actual.is_full != self.is_full || (!self.is_full && actual.area != area) {
+            bail!("окно не вернулось на прежнее место");
+        }
+        if done.starts_with(ALREADY) && (before.area != actual.area || before.is_full != actual.is_full) {
+            return Ok(format!("окно возвращено на монитор {}", monitor + 1));
         }
         Ok(done)
     }
@@ -148,6 +156,9 @@ pub fn arrange(window: HWND, monitor: usize, place: &str) -> Result<String> {
     let was_minimized = unsafe { IsIconic(window) }.as_bool();
     if place == "minimize" {
         let _ = unsafe { ShowWindow(window, SW_SHOWMINNOACTIVE) };
+        if !unsafe { IsIconic(window) }.as_bool() {
+            bail!("окно не свернулось");
+        }
         return Ok("окно свёрнуто".into());
     }
     // A maximized or minimized window does not move.

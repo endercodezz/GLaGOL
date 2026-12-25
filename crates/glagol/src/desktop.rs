@@ -446,6 +446,7 @@ impl Desktop {
     /// A new dialog: the user has to allow clicks by a picture again.
     pub fn forget_trust(&mut self) {
         self.trusted.clear();
+        self.spots.clear();
     }
 
     /// Moves a window. `monitor` 0 is the one where it is now.

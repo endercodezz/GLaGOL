@@ -1,7 +1,6 @@
 //! What the assistant can do, as the model sees it.
 
-use std::collections::VecDeque;
-use std::sync::{Arc, Mutex, PoisonError, mpsc};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
@@ -82,8 +81,8 @@ pub struct Hands {
     specs: Vec<ToolSpec>,
     jobs: mpsc::Sender<Job>,
     pub journal: journal::Now,
-    /// What was done to windows without the model. It has not seen this.
-    done: Arc<Mutex<VecDeque<String>>>,
+    #[cfg(windows)]
+    moves: windows::Moves,
 }
 
 impl Hands {
@@ -91,14 +90,16 @@ impl Hands {
         let (jobs, queue) = mpsc::channel();
         #[cfg(windows)]
         {
-            std::thread::spawn(move || work(&queue, confirm));
-            Self { specs: windows::specs(), jobs, journal: Default::default(), done: Default::default() }
+            let moves = windows::Moves::default();
+            let memory = moves.clone();
+            std::thread::spawn(move || work(&queue, confirm, memory));
+            Self { specs: windows::specs(), jobs, journal: Default::default(), moves }
         }
         // Other systems have no hands yet: the assistant only talks there.
         #[cfg(not(windows))]
         {
             drop((queue, confirm));
-            Self { specs: Vec::new(), jobs, journal: Default::default(), done: Default::default() }
+            Self { specs: Vec::new(), jobs, journal: Default::default() }
         }
     }
 
@@ -108,8 +109,8 @@ impl Hands {
 }
 
 #[cfg(windows)]
-fn work(queue: &mpsc::Receiver<Job>, mut confirm: Confirm) {
-    let mut tools = windows::WindowsTools::default();
+fn work(queue: &mpsc::Receiver<Job>, mut confirm: Confirm, moves: windows::Moves) {
+    let mut tools = windows::WindowsTools::with_moves(moves);
     for job in queue {
         match job {
             Job::NewDialog => tools.new_dialog(),
@@ -177,14 +178,7 @@ impl Tools for Hands {
     fn around(&self) -> Option<String> {
         #[cfg(windows)]
         {
-            let done = self.done.lock().unwrap_or_else(PoisonError::into_inner);
-            let done: Vec<&str> = done.iter().map(String::as_str).collect();
-            let done = if done.is_empty() {
-                String::new()
-            } else {
-                format!(". Недавно сделано: {}", done.join("; "))
-            };
-            windows::around().map(|around| around + &done)
+            windows::around().map(|around| around + &self.moves.summary())
         }
         #[cfg(not(windows))]
         None
@@ -209,17 +203,7 @@ impl Tools for Hands {
 impl Hands {
     /// The user asked for exactly this in their own words, without the model between them.
     pub async fn call_for_user(&self, name: &str, arguments: &Value) -> Result<String> {
-        let done = self.send(name, arguments, true).await?.text;
-        // Only what the program itself says about windows: nothing written by strangers.
-        if name == "arrange_app" {
-            let app = arguments["app"].as_str().unwrap_or("то же окно");
-            let mut list = self.done.lock().unwrap_or_else(PoisonError::into_inner);
-            list.push_back(format!("{app} — {done}"));
-            if list.len() > 5 {
-                list.pop_front();
-            }
-        }
-        Ok(done)
+        Ok(self.send(name, arguments, true).await?.text)
     }
 
     async fn send(&self, name: &str, arguments: &Value, by_user: bool) -> Result<Output> {
